@@ -24,6 +24,7 @@ internal object HKanimeParser {
     private val remarksTotalRegex = Regex("""共\s*(\d+)\s*集""")
     private val remarksEpRegex = Regex("""(?:第\s*|EP\s*)(\d+)""", RegexOption.IGNORE_CASE)
     private val documentWriteRegex = Regex("""document\.write\(\s*([`"' ])(.*?)\1\s*\)""", setOf(RegexOption.DOT_MATCHES_ALL))
+    private val m3u8ResolutionRegex = Regex("""RESOLUTION\s*=\s*(\d+)x(\d+)""", RegexOption.IGNORE_CASE)
 
     // Common Simplified -> Traditional Chinese character pairs for anime search on Android TV IMEs
     private val s2tMap: Map<Char, Char> = mapOf(
@@ -407,6 +408,18 @@ internal object HKanimeParser {
         val plain = Jsoup.parse(inner).text().trim()
         // Filter out short placeholders like "X"
         return plain.takeIf { it.length > 3 }
+    }
+
+    /**
+     * Extracts the highest video height (e.g. 480, 720, 1080) declared in an HLS master manifest's
+     * `#EXT-X-STREAM-INF` `RESOLUTION=<W>x<H>` attributes, or null if unavailable.
+     */
+    fun parseM3u8Height(manifestText: String?): Int? {
+        if (manifestText.isNullOrBlank()) return null
+        return m3u8ResolutionRegex.findAll(manifestText)
+            .mapNotNull { it.groupValues.getOrNull(2)?.toIntOrNull() }
+            .filter { it > 0 }
+            .maxOrNull()
     }
 
     fun encodeSources(sources: List<StreamSource>): String = mapper.writeValueAsString(sources)

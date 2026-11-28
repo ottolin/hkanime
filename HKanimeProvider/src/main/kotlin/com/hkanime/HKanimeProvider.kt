@@ -282,6 +282,19 @@ class HKanimeProvider : MainAPI() {
                 "$name HLS"
             }
 
+            val streamHeaders = mapOf(
+                "Referer" to "$mainUrl/",
+                "Origin" to mainUrl,
+            )
+            val detectedQuality = if (isM3u8) {
+                runCatching {
+                    val manifest = app.get(encodedUrl, headers = streamHeaders).text
+                    HKanimeParser.parseM3u8Height(manifest)
+                }.getOrNull() ?: Qualities.Unknown.value
+            } else {
+                Qualities.Unknown.value
+            }
+
             try {
                 // Emit master.m3u8 directly so Android TV ExoPlayer preserves
                 // #EXT-X-MEDIA dual-audio tracks (粵語 / 日本語) and embedded subtitles.
@@ -294,7 +307,7 @@ class HKanimeProvider : MainAPI() {
                     ) {
                         this.referer = "$mainUrl/"
                         this.headers = mapOf("Origin" to mainUrl)
-                        this.quality = Qualities.P1080.value
+                        this.quality = detectedQuality
                     }
                 )
                 emitted = true

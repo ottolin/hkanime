@@ -1,5 +1,5 @@
 // Use an integer for version numbers
-version = 1
+version = 2
 
 cloudstream {
     description = "HKanime 香港動畫網 — 粵語配音動畫平台 (hkanime.com/play)"

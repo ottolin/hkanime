@@ -195,4 +195,34 @@ class HKanimeParserTest {
         val encoded = HKanimeParser.encodeSources(sources)
         assertEquals(sources, HKanimeParser.decodeSources(encoded))
     }
+
+    @Test
+    fun parseM3u8Height_extractsActualStreamResolution() {
+        val manifest480 = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=900000,RESOLUTION=640x480,AUDIO="audio0"
+            index-v1.m3u8
+        """.trimIndent()
+        assertEquals(480, HKanimeParser.parseM3u8Height(manifest480))
+
+        val manifest1080 = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio0",NAME="粵語",LANGUAGE="yue",URI="index-a1.m3u8"
+            #EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=2257287,RESOLUTION=1920x1080,FRAME-RATE=25.000,AUDIO="audio0"
+            index-v1.m3u8
+        """.trimIndent()
+        assertEquals(1080, HKanimeParser.parseM3u8Height(manifest1080))
+
+        val multiVariant = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x480
+            480.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720
+            720.m3u8
+        """.trimIndent()
+        assertEquals(720, HKanimeParser.parseM3u8Height(multiVariant))
+
+        assertNull(HKanimeParser.parseM3u8Height("#EXTM3U\n#EXTINF:10.0,\nseg1.ts"))
+        assertNull(HKanimeParser.parseM3u8Height(""))
+    }
 }
