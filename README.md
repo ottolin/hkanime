@@ -15,9 +15,7 @@ Custom [CloudStream 3](https://github.com/recloudstream/cloudstream) extension r
 
 ### Option 1: Add GitHub Repository (Recommended)
 
-1. Push this repository to GitHub (`ottolin/hkanime`) and create an empty `builds` branch (see [First-Time GitHub Setup](#first-time-github-setup) below).
-2. Wait for the **Build** GitHub Action to publish `plugins.json` and `HKanimeProvider.cs3` to the `builds` branch.
-3. On Android TV, open **CloudStream**:
+1. On Android TV, open **CloudStream**:
    - Go to **Settings → Extensions → Add repository**.
    - Enter the repository URL:
      ```text
