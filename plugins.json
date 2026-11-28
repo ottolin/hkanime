@@ -1,0 +1,49 @@
+[
+    {
+        "iconUrl": "https://gimyai.tw/android-chrome-192x192.png",
+        "fileHash": "sha256-a3f15428efba3a22c00309f1c2a9f53873403969a3d0c2c3be6335e71962fdf4",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/ottolin/hkanime",
+        "fileSize": 74038,
+        "status": 1,
+        "language": "zh",
+        "authors": [
+            "ottolin"
+        ],
+        "tvTypes": [
+            "Movie",
+            "TvSeries",
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 4,
+        "internalName": "GimyProvider",
+        "description": "Gimy \u5287\u8ff7 \u2014 \u96fb\u5f71 (\u4f9d\u570b\u5bb6\u5730\u5340)\u3001\u96fb\u8996\u5287 (\u4f9d\u570b\u5bb6\u5730\u5340)\u3001\u65e5\u672c\u52d5\u6f2b (gimyai.tw)",
+        "url": "https://raw.githubusercontent.com/ottolin/hkanime/builds/GimyProvider.cs3",
+        "name": "GimyProvider"
+    },
+    {
+        "iconUrl": "https://www.hkanime.com/img/siumi.png",
+        "jarFileSize": 181917,
+        "fileHash": "sha256-3a5aaf1a5c18314b3ac6973cf0f0366b397bfaab0ce47dc572f7ee0631883580",
+        "apiVersion": 1,
+        "repositoryUrl": "https://github.com/ottolin/hkanime",
+        "fileSize": 43326,
+        "status": 1,
+        "language": "zh",
+        "authors": [
+            "ottolin"
+        ],
+        "tvTypes": [
+            "Anime",
+            "AnimeMovie"
+        ],
+        "version": 2,
+        "internalName": "HKanimeProvider",
+        "jarUrl": "https://raw.githubusercontent.com/ottolin/hkanime/builds/HKanimeProvider.jar",
+        "description": "HKanime \u9999\u6e2f\u52d5\u756b\u7db2 \u2014 \u7cb5\u8a9e\u914d\u97f3\u52d5\u756b\u5e73\u53f0 (hkanime.com/play)",
+        "url": "https://raw.githubusercontent.com/ottolin/hkanime/builds/HKanimeProvider.cs3",
+        "name": "HKanimeProvider",
+        "jarHash": "sha256-f71cb38f0214f3b4c799ae573b59c83b18881b4b48ae9e5af334555b4767431f"
+    }
+]
