@@ -2,10 +2,7 @@ package com.gimy.settings
 
 import android.annotation.SuppressLint
 import android.app.Dialog
-import android.app.UiModeManager
 import android.content.Context
-import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
@@ -15,6 +12,7 @@ import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -43,18 +41,9 @@ internal object SettingsWebView {
     private const val SPOOF_JS =
         "if(!window.__csxSpoofed){window.__csxSpoofed=!0;let ua='Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.6367.82 Mobile Safari/537.36';try{Object.defineProperty(navigator,'userAgent',{get:()=>ua});Object.defineProperty(navigator,'appVersion',{get:()=>ua.replace('Mozilla/','')})}catch(e){}if(!window.chrome)window.chrome={runtime:{},loadTimes:()=>{},csi:()=>{}}}"
 
-    private fun isTvDevice(context: Context): Boolean {
-        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-        if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
-        val pm = context.packageManager
-        return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
-            pm.hasSystemFeature("android.hardware.type.television")
-    }
-
     fun showCloudflareBypass(context: Context, startUrl: String, onCookiesChanged: () -> Unit = {}) {
         val theme = SettingsTheme
         val mainHandler = Handler(Looper.getMainLooper())
-        val isTv = isTvDevice(context)
         val targetUrl = startUrl.trim().let {
             if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it"
         }
@@ -79,8 +68,11 @@ internal object SettingsWebView {
             max = 100; progress = 10
         }
 
+        // Block D-pad focus from ever getting trapped inside the WebView.
+        // Touch/mouse clicks and TvTouchCursor synthetic taps still work normally.
         val webViewContainer = FrameLayout(context).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
 
         val cookieText = TextView(context).apply {
@@ -121,14 +113,14 @@ internal object SettingsWebView {
         }
 
         val cursorHintText = TextView(context).apply {
-            text = ""
+            text = "D-pad: move cursor · OK: tap · BACK: buttons"
             textSize = 11f
             setTextColor(theme.TEXT_SECONDARY)
         }
 
         val cookieControls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(16.dp(context), 6.dp(context), 16.dp(context), 6.dp(context))
+            setPadding(16.dp(context), 8.dp(context), 16.dp(context), 8.dp(context))
             addView(saveCookiesBtn)
             addView(SettingsWidgets.hSpacer(context, 12))
             addView(cursorHintText)
@@ -137,7 +129,8 @@ internal object SettingsWebView {
         val webView = WebView(context).apply {
             layoutParams = FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
             setBackgroundColor(Color.WHITE)
-            isFocusable = true; isFocusableInTouchMode = true
+            isFocusable = false
+            isFocusableInTouchMode = false
 
             settings.apply {
                 javaScriptEnabled = true; domStorageEnabled = true
@@ -185,22 +178,20 @@ internal object SettingsWebView {
 
         webViewContainer.addView(webView)
 
-        lateinit var cursorBtn: TextView
-
-        // ── TV D-pad touch cursor ─────────────────────────────
-        // Lets Android TV users (D-pad only, no touchscreen) move an on-screen
-        // cursor and tap elements inside the WebView.
-        val tvCursor = TvTouchCursor(context, webViewContainer, webView) { active ->
-            cursorBtn.text = if (active) "🖱 Cursor: ON" else "🖱 TV Cursor"
-            cursorHintText.text = if (active) "D-pad: move · OK: tap · BACK: buttons" else ""
-            if (!active) {
-                saveCookiesBtn.requestFocus()
-            }
+        val rootOverlay = FrameLayout(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            background = theme.colorDrawable(theme.BG_DARK)
         }
+
+        lateinit var cursorBtn: TextView
+        lateinit var tvCursor: TvTouchCursor
 
         cursorBtn = SettingsWidgets.pillBtn(
             context,
-            "🖱 TV Cursor",
+            "🖱 Cursor: ON",
             Color.parseColor("#22C55E"),
             theme.BG_CARD,
             Color.parseColor("#22C55E")
@@ -208,7 +199,7 @@ internal object SettingsWebView {
             tvCursor.toggle()
             Toast.makeText(
                 context,
-                if (tvCursor.isActive) "Touch cursor ON — D-pad to move, OK to tap, BACK for buttons" else "Touch cursor OFF",
+                if (tvCursor.isActive) "Cursor ON — D-pad to move, OK to tap, BACK for buttons" else "Cursor OFF — D-pad navigates buttons",
                 Toast.LENGTH_SHORT
             ).show()
         }.apply {
@@ -227,12 +218,13 @@ internal object SettingsWebView {
             id = View.generateViewId()
         }
 
-        // Let D-pad move cleanly between top bar and bottom bar without getting trapped in WebView
+        // Clean explicit focus graph between the 3 dialog buttons when cursor mode is OFF
         cursorBtn.nextFocusRightId = closeBtn.id
         cursorBtn.nextFocusDownId = saveCookiesBtn.id
         closeBtn.nextFocusLeftId = cursorBtn.id
         closeBtn.nextFocusDownId = saveCookiesBtn.id
         saveCookiesBtn.nextFocusUpId = cursorBtn.id
+        saveCookiesBtn.nextFocusRightId = closeBtn.id
 
         val titleBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -251,9 +243,16 @@ internal object SettingsWebView {
             addView(closeBtn)
         }
 
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL; background = theme.colorDrawable(theme.BG_DARK)
-            addView(titleBar); addView(progressBar); addView(webViewContainer)
+        val rootContent = LinearLayout(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            orientation = LinearLayout.VERTICAL
+            background = theme.colorDrawable(theme.BG_DARK)
+            addView(titleBar)
+            addView(progressBar)
+            addView(webViewContainer)
             addView(cookieControls)
             addView(cookieText)
             addView(LinearLayout(context).apply {
@@ -264,9 +263,31 @@ internal object SettingsWebView {
             })
         }
 
+        rootOverlay.addView(rootContent)
+
+        // ── Full-dialog D-pad touch cursor ────────────────────
+        // Overlays rootOverlay so the cursor can reach BOTH the WebView AND
+        // the "Save Cookies" / "Close" / "TV Cursor" buttons directly.
+        tvCursor = TvTouchCursor(context, rootOverlay, rootContent, webView) { active ->
+            cursorBtn.text = if (active) "🖱 Cursor: ON" else "🖱 Cursor: OFF"
+            cursorHintText.text = if (active) {
+                "D-pad: move cursor · OK: tap · BACK: buttons"
+            } else {
+                "D-pad: buttons · BACK: close"
+            }
+            if (!active) {
+                // Force focus onto Save Cookies even if the window was in touch mode
+                saveCookiesBtn.post {
+                    saveCookiesBtn.isFocusableInTouchMode = true
+                    saveCookiesBtn.requestFocus()
+                    saveCookiesBtn.isFocusableInTouchMode = false
+                }
+            }
+        }
+
         dialogRef = object : Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-                // BACK first turns the cursor off (consuming both DOWN and UP) instead of closing the dialog.
+                // BACK first exits cursor mode (moving D-pad focus to Save Cookies) instead of closing.
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && tvCursor.isActive) {
                     if (event.action == KeyEvent.ACTION_UP) {
                         tvCursor.hide()
@@ -276,9 +297,19 @@ internal object SettingsWebView {
                 if (tvCursor.onKeyEvent(event)) return true
                 return super.dispatchKeyEvent(event)
             }
+
+            @Suppress("DEPRECATION")
+            @Deprecated("Deprecated in Java")
+            override fun onBackPressed() {
+                if (tvCursor.isActive) {
+                    tvCursor.hide()
+                } else {
+                    super.onBackPressed()
+                }
+            }
         }.apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
-            setContentView(root)
+            setContentView(rootOverlay)
             setCancelable(true)
             setOnDismissListener {
                 tvCursor.destroy()
@@ -290,7 +321,7 @@ internal object SettingsWebView {
                 setBackgroundDrawable(theme.colorDrawable(theme.BG_DARK))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     @Suppress("DEPRECATION") setDecorFitsSystemWindows(false)
-                    root.setOnApplyWindowInsetsListener { view, insets ->
+                    rootContent.setOnApplyWindowInsetsListener { view, insets ->
                         val ime = insets.getInsets(WindowInsets.Type.ime() or WindowInsets.Type.systemBars())
                         view.setPadding(ime.left, ime.top, ime.right, ime.bottom)
                         insets
@@ -307,11 +338,7 @@ internal object SettingsWebView {
         webView.clearHistory()
         webView.loadUrl(targetUrl)
 
-        if (isTv) {
-            // Auto-enable the D-pad cursor on Android TV once the container is laid out
-            webViewContainer.post { tvCursor.show() }
-        } else {
-            cursorBtn.requestFocus()
-        }
+        // Always start with TV Cursor ON by default once laid out; real touch/mouse still works through it.
+        rootOverlay.post { tvCursor.show() }
     }
 }

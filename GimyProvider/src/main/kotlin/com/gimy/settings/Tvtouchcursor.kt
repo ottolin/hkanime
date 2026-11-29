@@ -15,16 +15,17 @@ import com.gimy.settings.SettingsTheme.dp
 /**
  * A movable, D-pad controlled on-screen touch cursor.
  *
- * Android TV remotes only produce DPAD key events, so touch-only elements
- * inside a WebView can be hard or impossible to interact with. This overlays
- * a circular cursor on top of the WebView that can be moved with the D-pad
- * and tapped with OK/DPAD_CENTER, synthesizing a real touchscreen
- * ACTION_DOWN/ACTION_UP touch sequence dispatched to the WebView.
+ * Overlays the entire dialog [overlay] so Android TV remote users can move the
+ * cursor over both the [webView] (e.g. Cloudflare verification checkbox) and
+ * the dialog action buttons (such as "Save Cookies" and "Close"), and tap any
+ * of them with OK / DPAD_CENTER by dispatching a touchscreen touch sequence
+ * to [touchTarget].
  */
 internal class TvTouchCursor(
     private val context: Context,
-    private val overlay: FrameLayout,   // must share the same coordinate space as [webView]
-    private val webView: WebView,
+    private val overlay: FrameLayout,
+    private val touchTarget: View,      // must share the same coordinate space as [overlay]
+    private val webView: WebView,       // used for initial centering inside the WebView area
     private val onStateChanged: ((Boolean) -> Unit)? = null
 ) {
     var isActive = false
@@ -86,11 +87,23 @@ internal class TvTouchCursor(
     }
 
     private fun ensureInitialPosition() {
-        if (!hasPositioned && overlay.width > 0 && overlay.height > 0) {
+        if (hasPositioned || overlay.width <= 0 || overlay.height <= 0) return
+
+        // Start centered over the WebView if laid out; otherwise center of the overlay
+        if (webView.width > 0 && webView.height > 0) {
+            val overlayLoc = IntArray(2)
+            val webLoc = IntArray(2)
+            overlay.getLocationInWindow(overlayLoc)
+            webView.getLocationInWindow(webLoc)
+            val relX = (webLoc[0] - overlayLoc[0]).toFloat()
+            val relY = (webLoc[1] - overlayLoc[1]).toFloat()
+            x = relX + (webView.width - cursorSize) / 2f
+            y = relY + (webView.height - cursorSize) / 2f
+        } else {
             x = (overlay.width - cursorSize) / 2f
             y = (overlay.height - cursorSize) / 2f
-            hasPositioned = true
         }
+        hasPositioned = true
     }
 
     private fun applyPosition() {
@@ -108,30 +121,21 @@ internal class TvTouchCursor(
         if (!isActive) return false
         if (event.keyCode !in HANDLED_KEYS) return false
 
-        // Consume both DOWN and UP for handled keys so the WebView/dialog never
-        // sees them and tries to do its own focus navigation / dismissal.
+        // Consume both DOWN and UP for handled keys so the dialog never
+        // performs competing focus navigation while cursor mode is active.
         if (event.action != KeyEvent.ACTION_DOWN) return true
 
         ensureInitialPosition()
-        val maxY = (overlay.height - cursorSize).coerceAtLeast(0).toFloat()
         val step = if (event.repeatCount > 2) stepFast else stepSlow
 
         when (event.keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> {
-                if (y <= 0f) {
-                    webView.scrollBy(0, -step)
-                } else {
-                    y -= step
-                    applyPosition()
-                }
+                y -= step
+                applyPosition()
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
-                if (y >= maxY && maxY > 0f) {
-                    webView.scrollBy(0, step)
-                } else {
-                    y += step
-                    applyPosition()
-                }
+                y += step
+                applyPosition()
             }
             KeyEvent.KEYCODE_DPAD_LEFT -> {
                 x -= step
@@ -190,10 +194,10 @@ internal class TvTouchCursor(
             InputDevice.SOURCE_TOUCHSCREEN,
             0
         )
-        webView.dispatchTouchEvent(down)
+        touchTarget.dispatchTouchEvent(down)
         down.recycle()
 
-        webView.postDelayed({
+        touchTarget.postDelayed({
             val upTime = SystemClock.uptimeMillis()
             val up = MotionEvent.obtain(
                 downTime,
@@ -211,7 +215,7 @@ internal class TvTouchCursor(
                 InputDevice.SOURCE_TOUCHSCREEN,
                 0
             )
-            webView.dispatchTouchEvent(up)
+            touchTarget.dispatchTouchEvent(up)
             up.recycle()
         }, 60L)
     }

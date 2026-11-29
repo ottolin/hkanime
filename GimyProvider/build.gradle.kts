@@ -17,7 +17,7 @@ tasks.withType<KotlinJvmCompile> {
 }
 
 // Use an integer for version numbers
-version = 3
+version = 4
 
 cloudstream {
     description = "Gimy 劇迷 — 電影 (依國家地區)、電視劇 (依國家地區)、日本動漫 (gimyai.tw)"
