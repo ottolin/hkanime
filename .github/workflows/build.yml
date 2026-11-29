@@ -51,7 +51,7 @@ jobs:
         run: |
           cd "$GITHUB_WORKSPACE/src"
           chmod +x gradlew
-          ./gradlew :HKanimeProvider:testDebugUnitTest make makePluginsJson ensureJarCompatibility --no-daemon
+          ./gradlew testDebugUnitTest make makePluginsJson ensureJarCompatibility --no-daemon
           cp */build/*.cs3 "$GITHUB_WORKSPACE/builds/"
           cp */build/*.jar "$GITHUB_WORKSPACE/builds/"
           cp build/plugins.json "$GITHUB_WORKSPACE/builds/"

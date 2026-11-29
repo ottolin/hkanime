@@ -1,6 +1,6 @@
 {
     "name": "HKanime Repository",
-    "description": "Custom CloudStream repository for HKanime (粵語配音動畫)",
+    "description": "Custom CloudStream repository for HKanime & Gimy (粵語配音動畫、電影、電視劇、日本動漫)",
     "manifestVersion": 1,
     "pluginLists": [
         "https://raw.githubusercontent.com/ottolin/hkanime/builds/plugins.json"
