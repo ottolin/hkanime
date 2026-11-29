@@ -290,4 +290,17 @@ class GimyParserTest {
         assertEquals(2160, GimyParser.parseQualityHint("4K線路"))
         assertNull(GimyParser.parseQualityHint("正片", "墨都雲"))
     }
+
+    @Test
+    fun parseCookieHeader_parsesSemicolonSeparatedCookiesPreservingEquals() {
+        assertEquals(emptyMap<String, String>(), GimyParser.parseCookieHeader(null))
+        assertEquals(emptyMap<String, String>(), GimyParser.parseCookieHeader("   "))
+        assertEquals(
+            mapOf(
+                "cf_clearance" to "abc.def-123==",
+                "PHPSESSID" to "xyz987",
+            ),
+            GimyParser.parseCookieHeader("cf_clearance=abc.def-123==; PHPSESSID=xyz987; invalid_entry"),
+        )
+    }
 }

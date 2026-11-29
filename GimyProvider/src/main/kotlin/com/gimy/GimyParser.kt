@@ -537,6 +537,22 @@ internal object GimyParser {
         return true
     }
 
+    fun parseCookieHeader(rawCookie: String?): Map<String, String> {
+        if (rawCookie.isNullOrBlank()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        for (part in rawCookie.split(';')) {
+            val trimmed = part.trim()
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx <= 0) continue
+            val key = trimmed.substring(0, eqIdx).trim()
+            val value = trimmed.substring(eqIdx + 1).trim()
+            if (key.isNotEmpty()) {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
     fun parseQualityHint(vararg labels: String?): Int? {
         val combined = labels.filterNotNull().joinToString(" ").uppercase()
         return when {

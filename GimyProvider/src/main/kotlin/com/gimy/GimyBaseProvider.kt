@@ -1,5 +1,7 @@
 package com.gimy
 
+import com.gimy.settings.Settings
+import com.gimy.settings.SettingsWebView
 import com.lagradost.cloudstream3.DubStatus
 import com.lagradost.cloudstream3.ErrorLoadingException
 import com.lagradost.cloudstream3.HomePageList
@@ -46,6 +48,28 @@ abstract class GimyBaseProvider : MainAPI() {
         )
     }
 
+    private fun buildRequestConfig(url: String): Pair<Map<String, String>, Map<String, String>> {
+        val savedCookie = if (Settings.cloudflareBypassEnabled()) {
+            Settings.getCookieForDomain(url) ?: Settings.getCookieForDomain(mainUrl)
+        } else {
+            null
+        }
+        val cookies = GimyParser.parseCookieHeader(savedCookie)
+        if (cookies.isEmpty()) {
+            return REQUEST_HEADERS to emptyMap()
+        }
+        val headers = REQUEST_HEADERS.toMutableMap().apply {
+            // Cloudflare clearance cookies are bound to the WebView User-Agent used when solving the challenge.
+            put("User-Agent", SettingsWebView.CF_BYPASS_USER_AGENT)
+        }
+        return headers to cookies
+    }
+
+    protected suspend fun gimyGet(url: String) =
+        buildRequestConfig(url).let { (headers, cookies) ->
+            app.get(url, headers = headers, cookies = cookies)
+        }
+
     private fun GimyParser.ListingItem.toSearchResponse(
         tvType: TvType = defaultTvType,
     ): SearchResponse {
@@ -71,7 +95,7 @@ abstract class GimyBaseProvider : MainAPI() {
         request: MainPageRequest,
     ): HomePageResponse {
         val url = GimyParser.buildListingUrl(request.data, page)
-        val html = app.get(url, headers = REQUEST_HEADERS).text
+        val html = gimyGet(url).text
         val parsed = GimyParser.parseListingPage(html, page)
         val items = parsed.items.map { it.toSearchResponse() }
         return newHomePageResponse(
@@ -85,7 +109,7 @@ abstract class GimyBaseProvider : MainAPI() {
         if (trimmed.isEmpty()) return newSearchResponseList(emptyList(), hasNext = false)
         val url = GimyParser.buildSearchUrl(trimmed, page)
         val response = runCatching {
-            app.get(url, headers = REQUEST_HEADERS)
+            gimyGet(url)
         }.getOrNull() ?: return newSearchResponseList(emptyList(), hasNext = false)
 
         if (response.code >= 400) {
@@ -98,7 +122,7 @@ abstract class GimyBaseProvider : MainAPI() {
 
     override suspend fun load(url: String): LoadResponse {
         val resolvedUrl = GimyParser.resolveUrl(url)
-        val html = app.get(resolvedUrl, headers = REQUEST_HEADERS).text
+        val html = gimyGet(resolvedUrl).text
         val detail = GimyParser.parseDetailPage(html, resolvedUrl)
         if (detail.title.isBlank()) {
             throw ErrorLoadingException("無法載入影片資訊: $resolvedUrl")
@@ -221,7 +245,7 @@ abstract class GimyBaseProvider : MainAPI() {
         val playUrl = GimyParser.resolveUrl(data)
         if (playUrl.isBlank()) return false
 
-        val html = app.get(playUrl, headers = REQUEST_HEADERS).text
+        val html = gimyGet(playUrl).text
         val streams = GimyParser.parsePlayPageStreams(html)
         if (streams.isEmpty()) return false
 
