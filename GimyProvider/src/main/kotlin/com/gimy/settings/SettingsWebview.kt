@@ -2,7 +2,10 @@ package com.gimy.settings
 
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.app.UiModeManager
 import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.os.Build
@@ -10,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.Window
 import android.view.WindowInsets
@@ -39,9 +43,18 @@ internal object SettingsWebView {
     private const val SPOOF_JS =
         "if(!window.__csxSpoofed){window.__csxSpoofed=!0;let ua='Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.6367.82 Mobile Safari/537.36';try{Object.defineProperty(navigator,'userAgent',{get:()=>ua});Object.defineProperty(navigator,'appVersion',{get:()=>ua.replace('Mozilla/','')})}catch(e){}if(!window.chrome)window.chrome={runtime:{},loadTimes:()=>{},csi:()=>{}}}"
 
+    private fun isTvDevice(context: Context): Boolean {
+        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) return true
+        val pm = context.packageManager
+        return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            pm.hasSystemFeature("android.hardware.type.television")
+    }
+
     fun showCloudflareBypass(context: Context, startUrl: String, onCookiesChanged: () -> Unit = {}) {
         val theme = SettingsTheme
         val mainHandler = Handler(Looper.getMainLooper())
+        val isTv = isTvDevice(context)
         val targetUrl = startUrl.trim().let {
             if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it"
         }
@@ -84,29 +97,41 @@ internal object SettingsWebView {
             Log.d(TAG, "Cloudflare bypass cookies for $url: $cookies")
         }
 
+        val saveCookiesBtn = SettingsWidgets.pillBtn(
+            context,
+            "💾 Save Cookies",
+            Color.parseColor("#10B981"),
+            Color.parseColor("#0B1120"),
+            Color.parseColor("#059669")
+        ) {
+            CookieManager.getInstance().flush()
+            val cookies = CookieManager.getInstance().getCookie(currentUrl)
+                ?: CookieManager.getInstance().getCookie(targetUrl)
+            if (!cookies.isNullOrBlank()) {
+                Settings.saveCookieForDomain(currentUrl, cookies)
+                Log.d(TAG, "Saved cookies for $currentUrl: ${cookies.take(50)}...")
+                refreshCookieDisplay(currentUrl)
+                onCookiesChanged()
+                Toast.makeText(context, "Cookies saved!", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "No cookies to save", Toast.LENGTH_SHORT).show()
+            }
+        }.apply {
+            id = View.generateViewId()
+        }
+
+        val cursorHintText = TextView(context).apply {
+            text = ""
+            textSize = 11f
+            setTextColor(theme.TEXT_SECONDARY)
+        }
+
         val cookieControls = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(16.dp(context), 6.dp(context), 16.dp(context), 6.dp(context))
-            addView(
-                SettingsWidgets.pillBtn(
-                    context,
-                    "💾 Save Cookies",
-                    Color.parseColor("#10B981"),
-                    Color.parseColor("#0B1120"),
-                    Color.parseColor("#059669")
-                ) {
-                    val cookies = CookieManager.getInstance().getCookie(currentUrl)
-                    if (!cookies.isNullOrBlank()) {
-                        Settings.saveCookieForDomain(currentUrl, cookies)
-                        Log.d(TAG, "Saved cookies for $currentUrl: ${cookies.take(50)}...")
-                        refreshCookieDisplay(currentUrl)
-                        onCookiesChanged()
-                        Toast.makeText(context, "Cookies saved!", Toast.LENGTH_SHORT).show()
-                    } else {
-                        Toast.makeText(context, "No cookies to save", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            )
+            addView(saveCookiesBtn)
+            addView(SettingsWidgets.hSpacer(context, 12))
+            addView(cursorHintText)
         }
 
         val webView = WebView(context).apply {
@@ -120,8 +145,8 @@ internal object SettingsWebView {
                 useWideViewPort = true; loadWithOverviewMode = true
                 setSupportZoom(false); builtInZoomControls = false
                 userAgentString = CF_BYPASS_USER_AGENT
-                setSupportMultipleWindows(true)
-                javaScriptCanOpenWindowsAutomatically = true
+                setSupportMultipleWindows(false)
+                javaScriptCanOpenWindowsAutomatically = false
             }
 
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -140,6 +165,7 @@ internal object SettingsWebView {
                     val savedCookie = Settings.getCookieForDomain(url)
                     if (!savedCookie.isNullOrBlank()) {
                         CookieManager.getInstance().setCookie(url, savedCookie)
+                        CookieManager.getInstance().flush()
                         Log.d(TAG, "Loaded saved cookies for $url: ${savedCookie.take(50)}...")
                         Toast.makeText(context, "Loaded saved cookies", Toast.LENGTH_SHORT).show()
                     }
@@ -159,10 +185,54 @@ internal object SettingsWebView {
 
         webViewContainer.addView(webView)
 
+        lateinit var cursorBtn: TextView
+
         // ── TV D-pad touch cursor ─────────────────────────────
-        // Lets Android TV users (D-pad only, no touchscreen) tap through
-        // touch-only elements such as Cloudflare CAPTCHA checkboxes.
-        val tvCursor = TvTouchCursor(context, webViewContainer, webView)
+        // Lets Android TV users (D-pad only, no touchscreen) move an on-screen
+        // cursor and tap elements inside the WebView.
+        val tvCursor = TvTouchCursor(context, webViewContainer, webView) { active ->
+            cursorBtn.text = if (active) "🖱 Cursor: ON" else "🖱 TV Cursor"
+            cursorHintText.text = if (active) "D-pad: move · OK: tap · BACK: buttons" else ""
+            if (!active) {
+                saveCookiesBtn.requestFocus()
+            }
+        }
+
+        cursorBtn = SettingsWidgets.pillBtn(
+            context,
+            "🖱 TV Cursor",
+            Color.parseColor("#22C55E"),
+            theme.BG_CARD,
+            Color.parseColor("#22C55E")
+        ) {
+            tvCursor.toggle()
+            Toast.makeText(
+                context,
+                if (tvCursor.isActive) "Touch cursor ON — D-pad to move, OK to tap, BACK for buttons" else "Touch cursor OFF",
+                Toast.LENGTH_SHORT
+            ).show()
+        }.apply {
+            id = View.generateViewId()
+        }
+
+        val closeBtn = SettingsWidgets.pillBtn(
+            context,
+            "✕ Close",
+            theme.TEXT_SECONDARY,
+            theme.BG_CARD,
+            Color.parseColor("#2A2D3E")
+        ) {
+            dialogRef?.dismiss()
+        }.apply {
+            id = View.generateViewId()
+        }
+
+        // Let D-pad move cleanly between top bar and bottom bar without getting trapped in WebView
+        cursorBtn.nextFocusRightId = closeBtn.id
+        cursorBtn.nextFocusDownId = saveCookiesBtn.id
+        closeBtn.nextFocusLeftId = cursorBtn.id
+        closeBtn.nextFocusDownId = saveCookiesBtn.id
+        saveCookiesBtn.nextFocusUpId = cursorBtn.id
 
         val titleBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
@@ -176,16 +246,9 @@ internal object SettingsWebView {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             addView(SettingsWidgets.hSpacer(context, 8))
-            addView(SettingsWidgets.pillBtn(context, "🖱 TV Cursor", Color.parseColor("#22C55E"), theme.BG_CARD, Color.parseColor("#22C55E")) {
-                tvCursor.toggle()
-                Toast.makeText(
-                    context,
-                    if (tvCursor.isActive) "Touch cursor ON — D-pad to move, OK to tap" else "Touch cursor OFF",
-                    Toast.LENGTH_SHORT
-                ).show()
-            })
+            addView(cursorBtn)
             addView(SettingsWidgets.hSpacer(context, 8))
-            addView(SettingsWidgets.pillBtn(context, "✕ Close", theme.TEXT_SECONDARY, theme.BG_CARD, Color.parseColor("#2A2D3E")) { dialogRef?.dismiss() })
+            addView(closeBtn)
         }
 
         val root = LinearLayout(context).apply {
@@ -202,27 +265,27 @@ internal object SettingsWebView {
         }
 
         dialogRef = object : Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
-            override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-                // BACK first turns the cursor off (if on) instead of closing the dialog.
-                if (event.keyCode == android.view.KeyEvent.KEYCODE_BACK
-                    && event.action == android.view.KeyEvent.ACTION_UP
-                    && tvCursor.isActive
-                ) {
-                    tvCursor.hide()
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                // BACK first turns the cursor off (consuming both DOWN and UP) instead of closing the dialog.
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && tvCursor.isActive) {
+                    if (event.action == KeyEvent.ACTION_UP) {
+                        tvCursor.hide()
+                    }
                     return true
                 }
                 if (tvCursor.onKeyEvent(event)) return true
                 return super.dispatchKeyEvent(event)
             }
         }.apply {
-            requestWindowFeature(Window.FEATURE_NO_TITLE); setContentView(root); setCancelable(true)
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setContentView(root)
+            setCancelable(true)
             setOnDismissListener {
                 tvCursor.destroy()
                 webView.stopLoading(); webView.destroy()
                 onCookiesChanged()
             }
             window?.apply {
-                setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
                 clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
                 setBackgroundDrawable(theme.colorDrawable(theme.BG_DARK))
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -237,11 +300,18 @@ internal object SettingsWebView {
                 }
             }
             show()
+            window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
         }
 
         webView.clearCache(true)
         webView.clearHistory()
         webView.loadUrl(targetUrl)
-        webView.requestFocus()
+
+        if (isTv) {
+            // Auto-enable the D-pad cursor on Android TV once the container is laid out
+            webViewContainer.post { tvCursor.show() }
+        } else {
+            cursorBtn.requestFocus()
+        }
     }
 }

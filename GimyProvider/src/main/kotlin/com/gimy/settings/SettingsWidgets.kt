@@ -3,6 +3,7 @@ package com.gimy.settings
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.View
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
@@ -26,13 +27,44 @@ internal object SettingsWidgets {
         setTypeface(null, android.graphics.Typeface.BOLD)
         setTextColor(textColor)
         setPadding(12.dp(context), 6.dp(context), 12.dp(context), 6.dp(context))
-        background = GradientDrawable().apply {
-            cornerRadius = 99f; setColor(bgColor); setStroke(1, borderColor)
+        background = StateListDrawable().apply {
+            addState(
+                intArrayOf(android.R.attr.state_pressed),
+                GradientDrawable().apply {
+                    cornerRadius = 99f
+                    setColor(Color.parseColor("#2A2D45"))
+                    setStroke(2.dp(context), textColor)
+                }
+            )
+            addState(
+                intArrayOf(android.R.attr.state_focused),
+                GradientDrawable().apply {
+                    cornerRadius = 99f
+                    setColor(Color.parseColor("#1F2937"))
+                    setStroke(2.dp(context), Color.WHITE)
+                }
+            )
+            addState(
+                intArrayOf(),
+                GradientDrawable().apply {
+                    cornerRadius = 99f
+                    setColor(bgColor)
+                    setStroke(1.dp(context).coerceAtLeast(1), borderColor)
+                }
+            )
         }
         isClickable = true; isFocusable = true; isFocusableInTouchMode = false
+        setOnFocusChangeListener { v, hasFocus ->
+            v.animate()
+                .scaleX(if (hasFocus) 1.08f else 1f)
+                .scaleY(if (hasFocus) 1.08f else 1f)
+                .setDuration(100)
+                .start()
+        }
         setOnClickListener {
             animate().scaleX(0.88f).scaleY(0.88f).setDuration(70).withEndAction {
-                animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                val targetScale = if (isFocused) 1.08f else 1f
+                animate().scaleX(targetScale).scaleY(targetScale).setDuration(100).start()
             }.start()
             onClick()
         }
