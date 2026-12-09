@@ -1,0 +1,393 @@
+package com.ymvid.settings
+
+import android.annotation.SuppressLint
+import android.app.Dialog
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import com.ymvid.settings.SettingsTheme.dp
+
+/**
+ * Full-screen WebView dialog for signing into ymvid.com and saving account cookies
+ * (X-AUTH-TOKEN, JSESSIONID, browser-code-v1) for uninterrupted full-length playback.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+internal object SettingsWebView {
+
+    private const val TAG = "YmvidLoginWebView"
+
+    internal const val LOGIN_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    fun showLoginWebView(
+        context: Context,
+        startUrl: String = Settings.LOGIN_URL,
+        onCookiesChanged: () -> Unit = {}
+    ) {
+        val theme = SettingsTheme
+        val mainHandler = Handler(Looper.getMainLooper())
+        val targetUrl = startUrl.trim().let {
+            if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it"
+        }
+
+        var currentUrl = targetUrl
+        var dialogRef: Dialog? = null
+
+        val statusText = TextView(context).apply {
+            id = View.generateViewId()
+            text = targetUrl
+            textSize = 10f
+            setTextColor(theme.TEXT_SECONDARY)
+            setSingleLine(true)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        fun updateStatus(url: String) {
+            currentUrl = url
+            mainHandler.post { statusText.text = url }
+        }
+
+        val progressBar = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 3.dp(context))
+            progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#22C55E"))
+            max = 100
+            progress = 10
+        }
+
+        val webViewContainer = FrameLayout(context).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+
+        val cookieText = TextView(context).apply {
+            text = "Session: Not logged in yet"
+            textSize = 11f
+            setTextColor(theme.TEXT_SECONDARY)
+            setPadding(16.dp(context), 6.dp(context), 16.dp(context), 6.dp(context))
+        }
+
+        fun readCurrentCookies(url: String): String? {
+            val cm = CookieManager.getInstance()
+            cm.flush()
+            return cm.getCookie("https://www.ymvid.com")?.takeIf { it.isNotBlank() }
+                ?: cm.getCookie(url)?.takeIf { it.isNotBlank() }
+                ?: cm.getCookie(targetUrl)?.takeIf { it.isNotBlank() }
+        }
+
+        fun refreshCookieDisplay(url: String) {
+            val cookies = readCurrentCookies(url)
+            val loggedIn = cookies?.contains("X-AUTH-TOKEN=", ignoreCase = true) == true
+            mainHandler.post {
+                if (loggedIn) {
+                    cookieText.text = "✓ Logged in (X-AUTH-TOKEN detected) — press BACK then Save Cookies"
+                    cookieText.setTextColor(Color.parseColor("#10B981"))
+                } else if (!cookies.isNullOrBlank()) {
+                    cookieText.text = "Session cookies present (sign in to unlock full playback)"
+                    cookieText.setTextColor(theme.TEXT_SECONDARY)
+                } else {
+                    cookieText.text = "Session: Not logged in yet"
+                    cookieText.setTextColor(theme.TEXT_SECONDARY)
+                }
+            }
+            Log.d(TAG, "Login WebView cookies for $url (loggedIn=$loggedIn)")
+        }
+
+        val saveCookiesBtn = SettingsWidgets.pillBtn(
+            context,
+            "💾 Save Cookies",
+            Color.parseColor("#10B981"),
+            Color.parseColor("#0B1120"),
+            Color.parseColor("#059669")
+        ) {
+            val cookies = readCurrentCookies(currentUrl)
+            if (!cookies.isNullOrBlank()) {
+                Settings.saveCookies(cookies)
+                refreshCookieDisplay(currentUrl)
+                onCookiesChanged()
+                val msg = if (cookies.contains("X-AUTH-TOKEN=", ignoreCase = true)) {
+                    "Account cookies saved!"
+                } else {
+                    "Cookies saved (note: not signed in yet)"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "No cookies to save", Toast.LENGTH_SHORT).show()
+            }
+        }.apply {
+            id = View.generateViewId()
+        }
+
+        val cursorHintText = TextView(context).apply {
+            text = "D-pad: move cursor · OK: tap · BACK: buttons"
+            textSize = 11f
+            setTextColor(theme.TEXT_SECONDARY)
+        }
+
+        val cookieControls = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(16.dp(context), 8.dp(context), 16.dp(context), 8.dp(context))
+            addView(saveCookiesBtn)
+            addView(SettingsWidgets.hSpacer(context, 12))
+            addView(cursorHintText)
+        }
+
+        val webView = WebView(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.WHITE)
+            // Focusable in touch mode so tapping login inputs opens the TV on-screen keyboard.
+            isFocusable = true
+            isFocusableInTouchMode = true
+
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                setSupportZoom(false)
+                builtInZoomControls = false
+                userAgentString = LOGIN_USER_AGENT
+                setSupportMultipleWindows(false)
+                javaScriptCanOpenWindowsAutomatically = false
+            }
+
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView, newProgress: Int) {
+                    progressBar.progress = newProgress
+                    progressBar.visibility = if (newProgress < 100) View.VISIBLE else View.GONE
+                }
+            }
+
+            webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                    updateStatus(url)
+                }
+
+                override fun onPageFinished(view: WebView, url: String) {
+                    updateStatus(url)
+                    refreshCookieDisplay(url)
+                }
+
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = false
+            }
+        }
+
+        // Pre-seed any previously saved cookies into CookieManager before loading
+        Settings.getSavedCookies()?.let { saved ->
+            val cm = CookieManager.getInstance()
+            for (part in saved.split(';')) {
+                val trimmed = part.trim()
+                if (trimmed.contains('=')) {
+                    cm.setCookie("https://www.ymvid.com", trimmed)
+                }
+            }
+            cm.flush()
+        }
+
+        webViewContainer.addView(webView)
+
+        val rootOverlay = FrameLayout(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            background = theme.colorDrawable(theme.BG_DARK)
+        }
+
+        lateinit var cursorBtn: TextView
+        lateinit var tvCursor: TvTouchCursor
+
+        cursorBtn = SettingsWidgets.pillBtn(
+            context,
+            "🖱 Cursor: ON",
+            Color.parseColor("#22C55E"),
+            theme.BG_CARD,
+            Color.parseColor("#22C55E")
+        ) {
+            tvCursor.toggle()
+            Toast.makeText(
+                context,
+                if (tvCursor.isActive) "Cursor ON — D-pad to move, OK to tap, BACK for buttons"
+                else "Cursor OFF — D-pad navigates buttons",
+                Toast.LENGTH_SHORT
+            ).show()
+        }.apply {
+            id = View.generateViewId()
+        }
+
+        val closeBtn = SettingsWidgets.pillBtn(
+            context,
+            "✕ Close",
+            theme.TEXT_SECONDARY,
+            theme.BG_CARD,
+            Color.parseColor("#2A2D3E")
+        ) {
+            dialogRef?.dismiss()
+        }.apply {
+            id = View.generateViewId()
+        }
+
+        cursorBtn.nextFocusRightId = closeBtn.id
+        cursorBtn.nextFocusDownId = saveCookiesBtn.id
+        closeBtn.nextFocusLeftId = cursorBtn.id
+        closeBtn.nextFocusDownId = saveCookiesBtn.id
+        saveCookiesBtn.nextFocusUpId = cursorBtn.id
+        saveCookiesBtn.nextFocusRightId = closeBtn.id
+
+        val titleBar = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(16.dp(context), 12.dp(context), 10.dp(context), 12.dp(context))
+            background = theme.colorDrawable(theme.BG_CARD)
+
+            addView(SettingsWidgets.accentBar(context, Color.parseColor("#22C55E"), Color.parseColor("#16A34A")))
+            addView(TextView(context).apply {
+                text = "🔐 Ymvid Account Login"
+                textSize = 14f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(theme.TEXT_PRIMARY)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(SettingsWidgets.hSpacer(context, 8))
+            addView(cursorBtn)
+            addView(SettingsWidgets.hSpacer(context, 8))
+            addView(closeBtn)
+        }
+
+        val rootContent = LinearLayout(context).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            orientation = LinearLayout.VERTICAL
+            background = theme.colorDrawable(theme.BG_DARK)
+            addView(titleBar)
+            addView(progressBar)
+            addView(webViewContainer)
+            addView(cookieControls)
+            addView(cookieText)
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(16.dp(context), 6.dp(context), 16.dp(context), 8.dp(context))
+                background = theme.colorDrawable(theme.BG_CARD)
+                addView(statusText)
+            })
+        }
+
+        rootOverlay.addView(rootContent)
+
+        tvCursor = TvTouchCursor(context, rootOverlay, rootContent, webView) { active ->
+            cursorBtn.text = if (active) "🖱 Cursor: ON" else "🖱 Cursor: OFF"
+            cursorHintText.text = if (active) {
+                "D-pad: move cursor · OK: tap · BACK: buttons"
+            } else {
+                "D-pad: buttons · BACK: close"
+            }
+            if (active) {
+                webViewContainer.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+                webView.isFocusable = true
+                webView.isFocusableInTouchMode = true
+            } else {
+                webView.clearFocus()
+                webViewContainer.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                webView.isFocusable = false
+                webView.isFocusableInTouchMode = false
+                saveCookiesBtn.post {
+                    saveCookiesBtn.isFocusableInTouchMode = true
+                    saveCookiesBtn.requestFocus()
+                    saveCookiesBtn.isFocusableInTouchMode = false
+                }
+            }
+        }
+
+        dialogRef = object : Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && tvCursor.isActive) {
+                    if (event.action == KeyEvent.ACTION_UP) {
+                        tvCursor.hide()
+                    }
+                    return true
+                }
+                if (tvCursor.onKeyEvent(event)) return true
+                return super.dispatchKeyEvent(event)
+            }
+
+            @Suppress("DEPRECATION")
+            @Deprecated("Deprecated in Java")
+            override fun onBackPressed() {
+                if (tvCursor.isActive) {
+                    tvCursor.hide()
+                } else {
+                    super.onBackPressed()
+                }
+            }
+        }.apply {
+            requestWindowFeature(Window.FEATURE_NO_TITLE)
+            setContentView(rootOverlay)
+            setCancelable(true)
+            setOnDismissListener {
+                // Auto-save cookies on dismiss if the user successfully logged in
+                val cookies = readCurrentCookies(currentUrl)
+                if (!cookies.isNullOrBlank() && cookies.contains("X-AUTH-TOKEN=", ignoreCase = true)) {
+                    Settings.saveCookies(cookies)
+                }
+                tvCursor.destroy()
+                webView.stopLoading()
+                webView.destroy()
+                onCookiesChanged()
+            }
+            window?.apply {
+                clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+                setBackgroundDrawable(theme.colorDrawable(theme.BG_DARK))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    @Suppress("DEPRECATION") setDecorFitsSystemWindows(false)
+                    rootContent.setOnApplyWindowInsetsListener { view, insets ->
+                        val ime = insets.getInsets(WindowInsets.Type.ime() or WindowInsets.Type.systemBars())
+                        view.setPadding(ime.left, ime.top, ime.right, ime.bottom)
+                        insets
+                    }
+                } else {
+                    @Suppress("DEPRECATION") setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                }
+            }
+            show()
+            window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+        }
+
+        webView.clearCache(true)
+        webView.clearHistory()
+        webView.loadUrl(targetUrl)
+
+        rootOverlay.post { tvCursor.show() }
+    }
+}

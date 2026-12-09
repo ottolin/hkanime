@@ -80,6 +80,13 @@ internal object YmvidParser {
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
+    data class RawApiIntResponse(
+        val code: Int? = null,
+        val msg: String? = null,
+        val data: Int? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
     data class RawSubtitleItem(
         val name: String? = null,
         val url: String? = null,
@@ -474,6 +481,64 @@ internal object YmvidParser {
         if (basePath.isEmpty()) return null
         val resolvedBase = resolveUrl(basePath)
         return "$resolvedBase?t=${encodeUrlParam(secureKey)}&vId=$videoId"
+    }
+
+    fun parseCookieHeader(rawCookie: String?): Map<String, String> {
+        if (rawCookie.isNullOrBlank()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        for (part in rawCookie.split(';')) {
+            val trimmed = part.trim()
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx <= 0) continue
+            val key = trimmed.substring(0, eqIdx).trim()
+            val value = trimmed.substring(eqIdx + 1).trim()
+            if (key.isNotEmpty()) {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
+    fun formatCookieHeader(cookies: Map<String, String>): String =
+        cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+
+    /**
+     * Merges saved account cookies with a guaranteed `browser-code-v1` entry.
+     * Reuses the saved `browser-code-v1` if present so it stays bound to the login session;
+     * otherwise generates a fresh UTC-dated XXTEA browser code.
+     */
+    fun resolveSessionCookies(
+        rawSavedCookie: String?,
+        fallbackBrowserCode: () -> String = { generateBrowserCode() },
+    ): Pair<String, Map<String, String>> {
+        val parsed = parseCookieHeader(rawSavedCookie).toMutableMap()
+        val existingCode = parsed.entries
+            .firstOrNull { it.key.equals(BROWSER_CODE_COOKIE, ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+        val browserCode = existingCode ?: fallbackBrowserCode()
+        if (existingCode == null) {
+            parsed[BROWSER_CODE_COOKIE] = browserCode
+        }
+        return browserCode to parsed
+    }
+
+    fun buildCheckPlayStatusPayload(
+        videoId: String,
+        seriesId: String,
+        sessionId: String,
+    ): Map<String, String> = mapOf(
+        "videoId" to videoId,
+        "id" to seriesId,
+        "sessionId" to sessionId,
+    )
+
+    fun isCheckPlayStatusOk(jsonText: String?): Boolean {
+        if (jsonText.isNullOrBlank()) return false
+        return runCatching {
+            val resp: RawApiIntResponse = mapper.readValue(jsonText)
+            resp.code == 0
+        }.getOrDefault(false)
     }
 
     fun xxteaEncrypt(plainText: String, key: ByteArray = XXTEA_DEFAULT_KEY): String {

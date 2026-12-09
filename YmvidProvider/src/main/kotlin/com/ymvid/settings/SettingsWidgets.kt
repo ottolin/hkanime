@@ -1,0 +1,122 @@
+package com.ymvid.settings
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
+import android.view.View
+import android.view.animation.DecelerateInterpolator
+import android.widget.LinearLayout
+import android.widget.Switch
+import android.widget.TextView
+import com.ymvid.settings.SettingsTheme.dp
+
+/**
+ * Small, reusable UI building blocks shared across Settings files.
+ */
+internal object SettingsWidgets {
+
+    fun pillBtn(
+        context: Context, label: String,
+        textColor: Int, bgColor: Int, borderColor: Int,
+        onClick: () -> Unit
+    ) = TextView(context).apply {
+        text = label; textSize = 11f
+        setTypeface(null, android.graphics.Typeface.BOLD)
+        setTextColor(textColor)
+        setPadding(12.dp(context), 6.dp(context), 12.dp(context), 6.dp(context))
+        background = StateListDrawable().apply {
+            addState(
+                intArrayOf(android.R.attr.state_pressed),
+                GradientDrawable().apply {
+                    cornerRadius = 99f
+                    setColor(Color.parseColor("#2A2D45"))
+                    setStroke(2.dp(context), textColor)
+                }
+            )
+            addState(
+                intArrayOf(android.R.attr.state_focused),
+                GradientDrawable().apply {
+                    cornerRadius = 99f
+                    setColor(Color.parseColor("#1F2937"))
+                    setStroke(2.dp(context), Color.WHITE)
+                }
+            )
+            addState(
+                intArrayOf(),
+                GradientDrawable().apply {
+                    cornerRadius = 99f
+                    setColor(bgColor)
+                    setStroke(1.dp(context).coerceAtLeast(1), borderColor)
+                }
+            )
+        }
+        isClickable = true; isFocusable = true; isFocusableInTouchMode = false
+        setOnFocusChangeListener { v, hasFocus ->
+            v.animate()
+                .scaleX(if (hasFocus) 1.08f else 1f)
+                .scaleY(if (hasFocus) 1.08f else 1f)
+                .setDuration(100)
+                .start()
+        }
+        setOnClickListener {
+            animate().scaleX(0.88f).scaleY(0.88f).setDuration(70).withEndAction {
+                val targetScale = if (isFocused) 1.08f else 1f
+                animate().scaleX(targetScale).scaleY(targetScale).setDuration(100).start()
+            }.start()
+            onClick()
+        }
+    }
+
+    fun divider(context: Context) = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1)
+            .also { it.setMargins(20.dp(context), 0, 20.dp(context), 0) }
+        setBackgroundColor(SettingsTheme.DIVIDER_COLOR)
+    }
+
+    fun hSpacer(context: Context, widthDp: Int) = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(widthDp.dp(context), 1)
+    }
+
+    fun fadeInSlide(view: View) {
+        view.alpha        = 0f
+        view.translationY = 20f
+        view.animate()
+            .alpha(1f).translationY(0f)
+            .setDuration(300).setInterpolator(DecelerateInterpolator()).start()
+    }
+
+    fun accentBar(context: Context, top: Int, bottom: Int) = View(context).apply {
+        layoutParams = LinearLayout.LayoutParams(3.dp(context), 18.dp(context))
+            .also { it.marginEnd = 12.dp(context) }
+        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top, bottom))
+            .apply { cornerRadius = 99f }
+    }
+
+    fun styledSwitch(
+        context: Context,
+        checked: Boolean,
+        trackOnColor: Int = SettingsTheme.SWITCH_ON
+    ) = Switch(context).apply {
+        isChecked = checked
+        isClickable = false; isFocusable = false; isFocusableInTouchMode = false
+        thumbTintList = android.content.res.ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(Color.WHITE, Color.parseColor("#9099B8"))
+        )
+        trackTintList = android.content.res.ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(trackOnColor, SettingsTheme.SWITCH_OFF)
+        )
+    }
+
+    fun cardContainer(context: Context) = LinearLayout(context).apply {
+        orientation = LinearLayout.VERTICAL
+        val m = 16.dp(context)
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).also { it.setMargins(m, 0, m, m) }
+        background = SettingsTheme.roundRect(SettingsTheme.BG_CARD, 16f.dp(context))
+        elevation = 4f
+    }
+}

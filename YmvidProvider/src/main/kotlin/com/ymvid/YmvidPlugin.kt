@@ -1,11 +1,17 @@
 package com.ymvid
 
-import com.lagradost.cloudstream3.plugins.BasePlugin
+import android.content.Context
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
+import com.lagradost.cloudstream3.plugins.Plugin
+import com.ymvid.settings.Settings
 
 @CloudstreamPlugin
-class YmvidPlugin : BasePlugin() {
-    override fun load() {
+class YmvidPlugin : Plugin() {
+    override fun load(context: Context) {
         registerMainAPI(YmvidProvider())
+
+        openSettings = { ctx ->
+            Settings.showSettingsDialog(ctx) {}
+        }
     }
 }

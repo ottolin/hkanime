@@ -372,4 +372,33 @@ class YmvidParserTest {
         assertTrue(YmvidParser.parseSubtitleListResponse("""{"code":0,"data":[]}""").isEmpty())
         assertTrue(YmvidParser.parseSubtitleListResponse("""{"code":500,"data":[]}""").isEmpty())
     }
+
+    @Test
+    fun sessionCookiesAndHeartbeatHelpers_parseFormatAndValidate() {
+        val raw = "lang=zh-CN; browser-code-v1=savedCode123; JSESSIONID=ABC; X-AUTH-TOKEN=tok-1"
+        val (code1, cookies1) = YmvidParser.resolveSessionCookies(raw) { "fallbackCode" }
+        assertEquals("savedCode123", code1)
+        assertEquals("ABC", cookies1["JSESSIONID"])
+        assertEquals("tok-1", cookies1["X-AUTH-TOKEN"])
+        assertEquals(raw, YmvidParser.formatCookieHeader(cookies1))
+
+        // When saved cookies do not contain browser-code-v1, fallback is injected
+        val (code2, cookies2) = YmvidParser.resolveSessionCookies("JSESSIONID=XYZ") { "generated999" }
+        assertEquals("generated999", code2)
+        assertEquals("XYZ", cookies2["JSESSIONID"])
+        assertEquals("generated999", cookies2[YmvidParser.BROWSER_CODE_COOKIE])
+
+        // Guest (null cookie) creates a single browser-code-v1 cookie
+        val (code3, cookies3) = YmvidParser.resolveSessionCookies(null) { "guestCode" }
+        assertEquals("guestCode", code3)
+        assertEquals(mapOf(YmvidParser.BROWSER_CODE_COOKIE to "guestCode"), cookies3)
+
+        // Heartbeat payload and status validation
+        val payload = YmvidParser.buildCheckPlayStatusPayload("5156", "71083", "sess-abc")
+        assertEquals(mapOf("videoId" to "5156", "id" to "71083", "sessionId" to "sess-abc"), payload)
+        assertTrue(YmvidParser.isCheckPlayStatusOk("""{"msg":"success","code":0,"data":1}"""))
+        assertTrue(YmvidParser.isCheckPlayStatusOk("""{"msg":"success","code":0,"data":0}"""))
+        assertFalse(YmvidParser.isCheckPlayStatusOk("""{"msg":"error","code":500}"""))
+        assertFalse(YmvidParser.isCheckPlayStatusOk(""))
+    }
 }

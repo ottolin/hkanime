@@ -19,7 +19,7 @@ Source: **[Gimy 劇迷](https://gimyai.tw)** — registers 3 separate CloudStrea
 ### 3. Ymvid 粵漫之家 (`YmvidProvider`)
 - Source: **[粵漫之家](https://www.ymvid.com/list/1/c1-s0-v0-l0-t0-y0/time_desc)** (粵語配音動畫平台)
 - **Categories**: `最近更新` (`c1-s0-v0-l0-t0-y0/time_desc`), `連載中動畫` (`c1-s1-v1-l0-t0-y0/time_desc`), `已完結動畫` (`c1-s2-v1-l0-t0-y0/time_desc`), and `劇場版` (`c1-s2-v2-l0-t0-y0/time_desc`) with pagination and Cantonese catalog search.
-- **Direct HLS Playback**: Decrypts episode playlist URLs and session keys via XXTEA and streams direct HLS (`.m3u8`) manifests with external subtitle support.
+- **Direct HLS Playback & Session Keepalive**: Decrypts episode playlist URLs and session keys via XXTEA, sends periodic `/video/check_play_status` heartbeats during playback, and includes an Android TV Settings login WebView (plus manual cookie paste) for full-length authenticated playback.
 
 ---
 
