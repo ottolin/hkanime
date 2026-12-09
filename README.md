@@ -1,4 +1,4 @@
-# HKanime & Gimy CloudStream Repository
+# HKanime, Gimy & Ymvid CloudStream Repository
 
 Custom [CloudStream 3](https://github.com/recloudstream/cloudstream) extension repository optimized for **CloudStream on Android TV**, containing:
 
@@ -16,6 +16,11 @@ Source: **[Gimy 劇迷](https://gimyai.tw)** — registers 3 separate CloudStrea
 - **Gimy Series** (`https://gimyai.tw/genre/2.html`): Categorized by country/region of origin (`港劇`, `台劇`, `陸劇`, `韓劇`, `日劇`, `美劇`, `英劇`, `泰劇`, `海外劇`).
 - **Gimy Anime** (`https://gimyai.tw/explore/4-%E6%97%A5%E6%9C%AC----------.html`): Japanese anime (`最近更新`, `本週人氣`, `總人氣`, `最新上架`, `2026 日本動漫`, `2025 日本動漫`).
 
+### 3. Ymvid 粵漫之家 (`YmvidProvider`)
+- Source: **[粵漫之家](https://www.ymvid.com/list/1/c1-s0-v0-l0-t0-y0/time_desc)** (粵語配音動畫平台)
+- **Categories**: `最近更新` (`c1-s0-v0-l0-t0-y0/time_desc`), `連載中動畫` (`c1-s1-v1-l0-t0-y0/time_desc`), `已完結動畫` (`c1-s2-v1-l0-t0-y0/time_desc`), and `劇場版` (`c1-s2-v2-l0-t0-y0/time_desc`) with pagination and Cantonese catalog search.
+- **Direct HLS Playback**: Decrypts episode playlist URLs and session keys via XXTEA and streams direct HLS (`.m3u8`) manifests with external subtitle support.
+
 ---
 
 ## Install on CloudStream (Android TV)
@@ -28,8 +33,8 @@ Source: **[Gimy 劇迷](https://gimyai.tw)** — registers 3 separate CloudStrea
      ```text
      https://raw.githubusercontent.com/ottolin/hkanime/main/repo.json
      ```
-   - Open **HKanime Repository** and install **HKanime** and/or **Gimy**.
-   - On the Home screen, select **HKanime**, **Gimy Movies**, **Gimy Series**, or **Gimy Anime** as your active source (make sure Chinese / `zh` is enabled in your preferred provider languages if filtered).
+   - Open **HKanime Repository** and install **HKanime**, **Gimy**, and/or **Ymvid**.
+   - On the Home screen, select **HKanime**, **Gimy Movies**, **Gimy Series**, **Gimy Anime**, or **Ymvid** as your active source (make sure Chinese / `zh` is enabled in your preferred provider languages if filtered).
 
 ### Option 2: Direct Sideload via ADB (Android TV)
 
@@ -39,6 +44,7 @@ If Developer Options & Wireless Debugging / Network ADB are enabled on your Andr
 adb connect <ANDROID_TV_IP>:5555
 ./gradlew :HKanimeProvider:deployWithAdb
 ./gradlew :GimyProvider:deployWithAdb
+./gradlew :YmvidProvider:deployWithAdb
 ```
 
 ---
@@ -58,4 +64,5 @@ Requires **JDK 17** and **Android SDK (API 35)**.
 Compiled outputs:
 - `HKanimeProvider/build/HKanimeProvider.cs3`
 - `GimyProvider/build/GimyProvider.cs3`
+- `YmvidProvider/build/YmvidProvider.cs3`
 - `build/plugins.json`
