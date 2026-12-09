@@ -400,5 +400,30 @@ class YmvidParserTest {
         assertTrue(YmvidParser.isCheckPlayStatusOk("""{"msg":"success","code":0,"data":0}"""))
         assertFalse(YmvidParser.isCheckPlayStatusOk("""{"msg":"error","code":500}"""))
         assertFalse(YmvidParser.isCheckPlayStatusOk(""))
+
+        // Login status check response
+        assertTrue(YmvidParser.isLoggedInCheckResponse("""{"msg":"success","code":0,"data":1}"""))
+        assertFalse(YmvidParser.isLoggedInCheckResponse("""{"msg":"success","code":0,"data":0}"""))
+        assertFalse(YmvidParser.isLoggedInCheckResponse("""{"msg":"error","code":500,"data":1}"""))
+
+        // Pasted cookie header sanitization (Cookie: prefix, -b flag, quotes, newlines)
+        val pasted = "Cookie: 'lang=zh-CN; JSESSIONID=OLD;\n X-AUTH-TOKEN=tok-1'"
+        val parsedPasted = YmvidParser.parseCookieHeader(pasted)
+        assertEquals("zh-CN", parsedPasted["lang"])
+        assertEquals("OLD", parsedPasted["JSESSIONID"])
+        assertEquals("tok-1", parsedPasted["X-AUTH-TOKEN"])
+
+        // Merging refreshed server session cookies
+        val merged = YmvidParser.mergeUpdatedSessionCookies(
+            rawSavedCookie = "lang=zh-CN; JSESSIONID=OLD; X-AUTH-TOKEN=tok-1",
+            responseCookies = mapOf("JSESSIONID" to "NEW123", "ignored" to "val"),
+        )
+        assertEquals("lang=zh-CN; JSESSIONID=NEW123; X-AUTH-TOKEN=tok-1", merged)
+        assertNull(
+            YmvidParser.mergeUpdatedSessionCookies(
+                rawSavedCookie = "lang=zh-CN; JSESSIONID=NEW123; X-AUTH-TOKEN=tok-1",
+                responseCookies = mapOf("JSESSIONID" to "NEW123"),
+            )
+        )
     }
 }

@@ -485,13 +485,24 @@ internal object YmvidParser {
 
     fun parseCookieHeader(rawCookie: String?): Map<String, String> {
         if (rawCookie.isNullOrBlank()) return emptyMap()
+        val sanitized = rawCookie
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .trim()
+            .let { s ->
+                if (s.startsWith("cookie:", ignoreCase = true)) s.substring(7).trim() else s
+            }
+            .let { s ->
+                if (s.startsWith("-b ")) s.substring(3).trim() else s
+            }
+            .trim('\'', '"')
         val result = linkedMapOf<String, String>()
-        for (part in rawCookie.split(';')) {
+        for (part in sanitized.split(';')) {
             val trimmed = part.trim()
             val eqIdx = trimmed.indexOf('=')
             if (eqIdx <= 0) continue
             val key = trimmed.substring(0, eqIdx).trim()
-            val value = trimmed.substring(eqIdx + 1).trim()
+            val value = trimmed.substring(eqIdx + 1).trim().trim('\'', '"')
             if (key.isNotEmpty()) {
                 result[key] = value
             }
@@ -501,6 +512,47 @@ internal object YmvidParser {
 
     fun formatCookieHeader(cookies: Map<String, String>): String =
         cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+
+    /**
+     * Merges updated session cookies returned by the server (e.g. refreshed JSESSIONID or
+     * X-AUTH-TOKEN) into an existing saved cookie header. Returns null if nothing changed.
+     */
+    fun mergeUpdatedSessionCookies(
+        rawSavedCookie: String?,
+        responseCookies: Map<String, String>,
+    ): String? {
+        if (rawSavedCookie.isNullOrBlank() || responseCookies.isEmpty()) return null
+        val merged = parseCookieHeader(rawSavedCookie).toMutableMap()
+        if (merged.isEmpty()) return null
+        var changed = false
+        for ((key, value) in responseCookies) {
+            val trimmedKey = key.trim()
+            val trimmedVal = value.trim()
+            if (trimmedVal.isEmpty()) continue
+            val isSessionCookie = trimmedKey.equals("JSESSIONID", ignoreCase = true) ||
+                trimmedKey.equals("X-AUTH-TOKEN", ignoreCase = true) ||
+                trimmedKey.equals(BROWSER_CODE_COOKIE, ignoreCase = true)
+            if (!isSessionCookie) continue
+            val existingKey = merged.keys.firstOrNull { it.equals(trimmedKey, ignoreCase = true) }
+            val currentVal = existingKey?.let { merged[it] }
+            if (currentVal != trimmedVal) {
+                if (existingKey != null && existingKey != trimmedKey) {
+                    merged.remove(existingKey)
+                }
+                merged[trimmedKey] = trimmedVal
+                changed = true
+            }
+        }
+        return if (changed) formatCookieHeader(merged) else null
+    }
+
+    fun isLoggedInCheckResponse(jsonText: String?): Boolean {
+        if (jsonText.isNullOrBlank()) return false
+        return runCatching {
+            val resp: RawApiIntResponse = mapper.readValue(jsonText)
+            resp.code == 0 && resp.data == 1
+        }.getOrDefault(false)
+    }
 
     /**
      * Merges saved account cookies with a guaranteed `browser-code-v1` entry.

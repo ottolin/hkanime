@@ -28,6 +28,7 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.ExtractorLinkType
 import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.newExtractorLink
+import com.lagradost.nicehttp.NiceResponse
 import com.ymvid.settings.Settings
 import com.ymvid.settings.SettingsWebView
 import kotlinx.coroutines.CoroutineScope
@@ -61,6 +62,8 @@ class YmvidProvider : MainAPI() {
         val browserCode: String,
         val userAgent: String,
         val cookies: Map<String, String>,
+        val cookieHeader: String,
+        val rawSavedCookie: String?,
     )
 
     private companion object {
@@ -92,25 +95,45 @@ class YmvidProvider : MainAPI() {
             browserCode = browserCode,
             userAgent = userAgent,
             cookies = cookies,
+            cookieHeader = YmvidParser.formatCookieHeader(cookies),
+            rawSavedCookie = rawSavedCookie,
         )
     }
 
     private fun buildPageHeaders(
-        userAgent: String = DEFAULT_USER_AGENT,
+        session: SessionConfig,
         referer: String = "$mainUrl/",
     ): Map<String, String> = mapOf(
-        "User-Agent" to userAgent,
+        "User-Agent" to session.userAgent,
+        "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language" to "zh-HK,zh;q=0.9,en;q=0.8",
         "Referer" to referer,
+        "Cookie" to session.cookieHeader,
     )
 
-    private suspend fun ymvidGet(url: String, referer: String = "$mainUrl/") =
-        buildSessionConfig().let { session ->
-            app.get(
-                url,
-                headers = buildPageHeaders(session.userAgent, referer),
-                cookies = session.cookies,
-            )
+    private fun persistUpdatedCookies(session: SessionConfig, response: NiceResponse) {
+        if (!Settings.accountCookiesEnabled() || session.rawSavedCookie.isNullOrBlank()) return
+        val updated = YmvidParser.mergeUpdatedSessionCookies(session.rawSavedCookie, response.cookies)
+        if (!updated.isNullOrBlank()) {
+            Settings.saveCookies(updated)
         }
+    }
+
+    private suspend fun ymvidGet(
+        url: String,
+        referer: String = "$mainUrl/",
+        session: SessionConfig = buildSessionConfig(),
+    ): NiceResponse {
+        // cacheTime = 0 ensures stale unauthenticated 302 -> /login redirects on page 5+
+        // are never served from OkHttp's HTTP cache after the user signs in.
+        val response = app.get(
+            url,
+            headers = buildPageHeaders(session, referer),
+            cacheTime = 0,
+        )
+        persistUpdatedCookies(session, response)
+        return response
+    }
 
     private fun startPlayStatusHeartbeat(
         videoId: String,
@@ -127,6 +150,7 @@ class YmvidProvider : MainAPI() {
             "Browser-Code" to session.browserCode,
             "Origin" to mainUrl,
             "Referer" to playUrl,
+            "Cookie" to session.cookieHeader,
         )
         val payload = YmvidParser.buildCheckPlayStatusPayload(
             videoId = videoId,
@@ -144,9 +168,9 @@ class YmvidProvider : MainAPI() {
                         val response = app.post(
                             "$mainUrl/video/check_play_status",
                             headers = headers,
-                            cookies = session.cookies,
                             json = payload,
                         )
+                        persistUpdatedCookies(session, response)
                         response.code in 200..299 && YmvidParser.isCheckPlayStatusOk(response.text)
                     }.getOrDefault(false)
 
@@ -181,8 +205,16 @@ class YmvidProvider : MainAPI() {
         request: MainPageRequest,
     ): HomePageResponse {
         val url = YmvidParser.buildListingUrl(request.data, page)
-        val html = ymvidGet(url).text
-        val parsed = YmvidParser.parseListingPage(html)
+        val referer = if (page > 1) {
+            YmvidParser.buildListingUrl(request.data, page - 1)
+        } else {
+            "$mainUrl/"
+        }
+        val response = ymvidGet(url, referer = referer)
+        if (response.url.contains("/login", ignoreCase = true)) {
+            throw ErrorLoadingException("第 $page 頁需要登入帳號，請在 Ymvid 設定中登入後重試")
+        }
+        val parsed = YmvidParser.parseListingPage(response.text)
         val items = parsed.items.map { it.toSearchResponse(request.data) }
         return newHomePageResponse(
             HomePageList(request.name, items, isHorizontalImages = false),
@@ -198,7 +230,7 @@ class YmvidProvider : MainAPI() {
             ymvidGet(url)
         }.getOrNull() ?: return newSearchResponseList(emptyList(), hasNext = false)
 
-        if (response.code >= 400) {
+        if (response.code >= 400 || response.url.contains("/login", ignoreCase = true)) {
             return newSearchResponseList(emptyList(), hasNext = false)
         }
         val parsed = YmvidParser.parseSearchPage(response.text)
@@ -285,11 +317,7 @@ class YmvidProvider : MainAPI() {
 
         val session = buildSessionConfig()
 
-        val playHtml = app.get(
-            playUrl,
-            headers = buildPageHeaders(session.userAgent),
-            cookies = session.cookies,
-        ).text
+        val playHtml = ymvidGet(playUrl, session = session).text
         val detail = YmvidParser.parsePlayPage(playHtml, playUrl)
 
         val targetSeriesId = YmvidParser.extractSeriesId(playUrl) ?: detail.activeSeriesId
@@ -308,14 +336,16 @@ class YmvidProvider : MainAPI() {
             "X-Client-Type" to "web",
             "Browser-Code" to session.browserCode,
             "Referer" to playUrl,
+            "Cookie" to session.cookieHeader,
         )
 
-        val secureKeyJson = app.get(
+        val secureKeyResp = app.get(
             "$mainUrl/allocate/secure_key",
             headers = apiHeaders,
-            cookies = session.cookies,
-        ).text
-        val secureKey = YmvidParser.parseSecureKeyResponse(secureKeyJson) ?: return false
+            cacheTime = 0,
+        )
+        persistUpdatedCookies(session, secureKeyResp)
+        val secureKey = YmvidParser.parseSecureKeyResponse(secureKeyResp.text) ?: return false
 
         val streamUrl = YmvidParser.buildStreamUrl(
             encryptedPlayUrl = episode.encryptedPlayUrl,
@@ -338,7 +368,7 @@ class YmvidProvider : MainAPI() {
             val subJson = app.get(
                 "$mainUrl/allocate/subtitle_list/${episode.seriesId}",
                 headers = apiHeaders,
-                cookies = session.cookies,
+                cacheTime = 0,
             ).text
             for (sub in YmvidParser.parseSubtitleListResponse(subJson)) {
                 subtitleCallback(
@@ -362,7 +392,7 @@ class YmvidProvider : MainAPI() {
                 ) {
                     this.referer = playUrl
                     this.headers = mapOf(
-                        "Cookie" to YmvidParser.formatCookieHeader(session.cookies),
+                        "Cookie" to session.cookieHeader,
                         "User-Agent" to session.userAgent,
                     )
                     this.quality = Qualities.Unknown.value

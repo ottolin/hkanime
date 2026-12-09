@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.EditText
@@ -13,7 +15,12 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.lagradost.cloudstream3.CloudStreamApp
+import com.lagradost.cloudstream3.app
+import com.ymvid.YmvidParser
 import com.ymvid.settings.SettingsTheme.dp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 /**
  * Ymvid Settings dialog for managing account login cookies.
@@ -307,7 +314,15 @@ internal object SettingsDialog {
             setPadding(0, 2.dp(context), 0, 0)
         }
 
+        lateinit var verifyRow: LinearLayout
         lateinit var removeRow: LinearLayout
+
+        val verifySubtitle = TextView(context).apply {
+            text = "Check with ymvid.com whether your saved session is active"
+            textSize = 12f
+            setTextColor(theme.TEXT_SECONDARY)
+            setPadding(0, 2.dp(context), 0, 0)
+        }
 
         fun refreshStatus() {
             val hasCookie = Settings.hasSavedCookies()
@@ -322,10 +337,11 @@ internal object SettingsDialog {
                     statusText.setTextColor(Color.parseColor("#F59E0B"))
                 }
                 else -> {
-                    statusText.text = "Status: Guest (5-min limit) — tap to sign in"
+                    statusText.text = "Status: Guest (limited to 4 pages) — tap to sign in"
                     statusText.setTextColor(theme.TEXT_SECONDARY)
                 }
             }
+            verifyRow.visibility = if (hasCookie) View.VISIBLE else View.GONE
             removeRow.visibility = if (hasCookie) View.VISIBLE else View.GONE
             rewireFocusChain()
         }
@@ -365,6 +381,63 @@ internal object SettingsDialog {
             }
         }
 
+        verifyRow = buildActionRow(
+            context = context,
+            title = "Verify Login Status",
+            subtitleView = verifySubtitle,
+            badgeLabel = "✓ Test",
+            badgeTextColor = Color.parseColor("#10B981"),
+            badgeBgColor = Color.parseColor("#0B1120"),
+            badgeBorderColor = Color.parseColor("#059669")
+        ) {
+            val saved = Settings.getSavedCookies()
+            if (saved.isNullOrBlank()) {
+                Toast.makeText(context, "No saved cookies to verify", Toast.LENGTH_SHORT).show()
+                return@buildActionRow
+            }
+            verifySubtitle.text = "Checking with ymvid.com..."
+            verifySubtitle.setTextColor(theme.TEXT_SECONDARY)
+            val mainHandler = Handler(Looper.getMainLooper())
+            CoroutineScope(Dispatchers.IO).launch {
+                val (browserCode, cookies) = YmvidParser.resolveSessionCookies(saved)
+                val headers = mapOf(
+                    "User-Agent" to SettingsWebView.LOGIN_USER_AGENT,
+                    "Accept" to "application/json, text/javascript, */*; q=0.01",
+                    "X-Client-Type" to "web",
+                    "Browser-Code" to browserCode,
+                    "Referer" to "${YmvidParser.MAIN_URL}/",
+                    "Cookie" to YmvidParser.formatCookieHeader(cookies),
+                )
+                val result = runCatching {
+                    val resp = app.get(
+                        "${YmvidParser.MAIN_URL}/check_login",
+                        headers = headers,
+                        cacheTime = 0,
+                    )
+                    YmvidParser.mergeUpdatedSessionCookies(saved, resp.cookies)?.let {
+                        Settings.saveCookies(it)
+                    }
+                    YmvidParser.isLoggedInCheckResponse(resp.text)
+                }
+                mainHandler.post {
+                    result.onSuccess { loggedIn ->
+                        if (loggedIn) {
+                            verifySubtitle.text = "✓ Server confirmed logged in (pages 5+ unlocked)"
+                            verifySubtitle.setTextColor(Color.parseColor("#10B981"))
+                            Toast.makeText(context, "Login verified!", Toast.LENGTH_SHORT).show()
+                        } else {
+                            verifySubtitle.text = "✗ Session expired or not logged in — please sign in again"
+                            verifySubtitle.setTextColor(Color.parseColor("#EF4444"))
+                            Toast.makeText(context, "Session not logged in", Toast.LENGTH_SHORT).show()
+                        }
+                    }.onFailure { err ->
+                        verifySubtitle.text = "Check failed: ${err.message ?: "network error"}"
+                        verifySubtitle.setTextColor(Color.parseColor("#F59E0B"))
+                    }
+                }
+            }
+        }
+
         removeRow = buildActionRow(
             context = context,
             title = "Remove Saved Cookies",
@@ -382,9 +455,11 @@ internal object SettingsDialog {
 
         card.addView(loginRow)
         card.addView(pasteRow)
+        card.addView(verifyRow)
         card.addView(removeRow)
         focusableRows.add(loginRow)
         focusableRows.add(pasteRow)
+        focusableRows.add(verifyRow)
         focusableRows.add(removeRow)
 
         refreshStatus()
