@@ -395,38 +395,52 @@ internal object SettingsDialog {
                 Toast.makeText(context, "No saved cookies to verify", Toast.LENGTH_SHORT).show()
                 return@buildActionRow
             }
-            verifySubtitle.text = "Checking with ymvid.com..."
+            verifySubtitle.text = "Checking page 5 access on ymvid.com..."
             verifySubtitle.setTextColor(theme.TEXT_SECONDARY)
             val mainHandler = Handler(Looper.getMainLooper())
             CoroutineScope(Dispatchers.IO).launch {
-                val (browserCode, cookies) = YmvidParser.resolveSessionCookies(saved)
+                val (_, cookies) = YmvidParser.resolveSessionCookies(saved)
+                val testUrl = YmvidParser.buildListingUrl("c1-s0-v0-l0-t0-y0/time_desc", 5)
                 val headers = mapOf(
                     "User-Agent" to SettingsWebView.LOGIN_USER_AGENT,
-                    "Accept" to "application/json, text/javascript, */*; q=0.01",
-                    "X-Client-Type" to "web",
-                    "Browser-Code" to browserCode,
-                    "Referer" to "${YmvidParser.MAIN_URL}/",
+                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language" to "zh-HK,zh;q=0.9,en;q=0.8",
+                    "Referer" to YmvidParser.buildListingUrl("c1-s0-v0-l0-t0-y0/time_desc", 4),
                     "Cookie" to YmvidParser.formatCookieHeader(cookies),
                 )
                 val result = runCatching {
                     val resp = app.get(
-                        "${YmvidParser.MAIN_URL}/check_login",
+                        testUrl,
                         headers = headers,
                         cacheTime = 0,
                     )
                     YmvidParser.mergeUpdatedSessionCookies(saved, resp.cookies)?.let {
                         Settings.saveCookies(it)
                     }
-                    YmvidParser.isLoggedInCheckResponse(resp.text)
+                    val finalUrl = resp.url
+                    val html = resp.text
+                    val items = if (resp.code in 200..299 &&
+                        YmvidParser.isAuthenticatedListingResponse(finalUrl, html)
+                    ) {
+                        YmvidParser.parseListingPage(html).items
+                    } else {
+                        emptyList()
+                    }
+                    Triple(items.isNotEmpty(), items.size, finalUrl)
                 }
                 mainHandler.post {
-                    result.onSuccess { loggedIn ->
+                    result.onSuccess { (loggedIn, itemCount, finalUrl) ->
                         if (loggedIn) {
-                            verifySubtitle.text = "✓ Server confirmed logged in (pages 5+ unlocked)"
+                            verifySubtitle.text = "✓ Verified logged in (page 5 loaded: $itemCount items)"
                             verifySubtitle.setTextColor(Color.parseColor("#10B981"))
                             Toast.makeText(context, "Login verified!", Toast.LENGTH_SHORT).show()
                         } else {
-                            verifySubtitle.text = "✗ Session expired or not logged in — please sign in again"
+                            val reason = if (finalUrl.contains("/login", ignoreCase = true)) {
+                                "redirected to /login"
+                            } else {
+                                "no items returned"
+                            }
+                            verifySubtitle.text = "✗ Session not logged in ($reason) — please sign in again"
                             verifySubtitle.setTextColor(Color.parseColor("#EF4444"))
                             Toast.makeText(context, "Session not logged in", Toast.LENGTH_SHORT).show()
                         }

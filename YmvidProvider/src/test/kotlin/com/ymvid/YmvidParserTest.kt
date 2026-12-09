@@ -401,10 +401,40 @@ class YmvidParserTest {
         assertFalse(YmvidParser.isCheckPlayStatusOk("""{"msg":"error","code":500}"""))
         assertFalse(YmvidParser.isCheckPlayStatusOk(""))
 
-        // Login status check response
+        // Login status check response (int, string, boolean)
         assertTrue(YmvidParser.isLoggedInCheckResponse("""{"msg":"success","code":0,"data":1}"""))
+        assertTrue(YmvidParser.isLoggedInCheckResponse("""{"msg":"success","code":0,"data":"1"}"""))
+        assertTrue(YmvidParser.isLoggedInCheckResponse("""{"msg":"success","code":0,"data":true}"""))
+        assertTrue(YmvidParser.isLoggedInCheckResponse("""{"msg":"success","code":0,"data":"true"}"""))
         assertFalse(YmvidParser.isLoggedInCheckResponse("""{"msg":"success","code":0,"data":0}"""))
+        assertFalse(YmvidParser.isLoggedInCheckResponse("""{"msg":"success","code":0,"data":"0"}"""))
+        assertFalse(YmvidParser.isLoggedInCheckResponse("""{"msg":"success","code":0,"data":false}"""))
         assertFalse(YmvidParser.isLoggedInCheckResponse("""{"msg":"error","code":500,"data":1}"""))
+
+        // Authenticated listing page verification (page 5+)
+        val listingHtml = """
+            <div class="list-content"><div class="grid-content">
+              <div class="title"><a href="https://www.ymvid.com/play/7066" title="蓝色管弦乐">蓝色管弦乐</a></div>
+            </div></div>
+        """.trimIndent()
+        assertTrue(
+            YmvidParser.isAuthenticatedListingResponse(
+                "https://www.ymvid.com/list/5/c1-s0-v0-l0-t0-y0/time_desc",
+                listingHtml,
+            )
+        )
+        assertFalse(
+            YmvidParser.isAuthenticatedListingResponse(
+                "https://www.ymvid.com/login",
+                listingHtml,
+            )
+        )
+        assertFalse(
+            YmvidParser.isAuthenticatedListingResponse(
+                "https://www.ymvid.com/list/5/c1-s0-v0-l0-t0-y0/time_desc",
+                "<html><body>empty</body></html>",
+            )
+        )
 
         // Pasted cookie header sanitization (Cookie: prefix, -b flag, quotes, newlines)
         val pasted = "Cookie: 'lang=zh-CN; JSESSIONID=OLD;\n X-AUTH-TOKEN=tok-1'"

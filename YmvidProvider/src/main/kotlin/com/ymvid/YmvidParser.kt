@@ -549,9 +549,24 @@ internal object YmvidParser {
     fun isLoggedInCheckResponse(jsonText: String?): Boolean {
         if (jsonText.isNullOrBlank()) return false
         return runCatching {
-            val resp: RawApiIntResponse = mapper.readValue(jsonText)
-            resp.code == 0 && resp.data == 1
+            val root = mapper.readTree(jsonText)
+            if (root.path("code").asInt(-1) != 0) return false
+            val data = root.path("data")
+            when {
+                data.isBoolean -> data.asBoolean()
+                data.isNumber -> data.asInt() == 1
+                data.isTextual -> {
+                    val text = data.asText("").trim()
+                    text == "1" || text.equals("true", ignoreCase = true)
+                }
+                else -> false
+            }
         }.getOrDefault(false)
+    }
+
+    fun isAuthenticatedListingResponse(finalUrl: String, html: String): Boolean {
+        if (finalUrl.contains("/login", ignoreCase = true)) return false
+        return parseListingPage(html).items.isNotEmpty()
     }
 
     /**
