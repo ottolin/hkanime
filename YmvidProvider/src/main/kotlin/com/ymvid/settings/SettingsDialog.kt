@@ -352,8 +352,9 @@ internal object SettingsDialog {
                     statusText.setTextColor(theme.TEXT_SECONDARY)
                 }
             }
+            val hasWebViewCookies = SettingsWebView.hasYmvidWebViewCookies()
             verifyRow.visibility = if (hasCookie) View.VISIBLE else View.GONE
-            removeRow.visibility = if (hasCookie) View.VISIBLE else View.GONE
+            removeRow.visibility = if (hasCookie || hasWebViewCookies) View.VISIBLE else View.GONE
             rewireFocusChain()
         }
 
@@ -490,9 +491,13 @@ internal object SettingsDialog {
         ) {
             Settings.removeSavedCookies()
             YmvidProvider.onSessionChanged()
-            refreshStatus()
-            loginRow.requestFocus()
-            Toast.makeText(context, "Saved cookies removed", Toast.LENGTH_SHORT).show()
+            SettingsWebView.clearYmvidWebViewData {
+                Handler(Looper.getMainLooper()).post {
+                    refreshStatus()
+                    loginRow.requestFocus()
+                    Toast.makeText(context, "Saved & browser cookies removed", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         card.addView(loginRow)

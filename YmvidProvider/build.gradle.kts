@@ -17,7 +17,7 @@ tasks.withType<KotlinJvmCompile> {
 }
 
 // Use an integer for version numbers
-version = 5
+version = 6
 
 cloudstream {
     description = "粵漫之家 (ymvid.com) — 粵語配音動畫平台（最近更新、連載中、已完結、劇場版）"

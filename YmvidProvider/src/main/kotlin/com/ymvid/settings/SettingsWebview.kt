@@ -20,6 +20,7 @@ import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
@@ -43,6 +44,79 @@ internal object SettingsWebView {
     internal const val LOGIN_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
+    private val YMVID_COOKIE_ORIGINS = listOf(
+        "https://www.ymvid.com",
+        "https://ymvid.com",
+        "https://www.ymvid.com/login",
+    )
+
+    private val KNOWN_YMVID_COOKIE_NAMES = listOf(
+        "X-AUTH-TOKEN",
+        "JSESSIONID",
+        "browser-code-v1",
+        "lang",
+        "SESSION",
+        "remember-me",
+    )
+
+    fun hasYmvidWebViewCookies(): Boolean = runCatching {
+        val cm = CookieManager.getInstance()
+        YMVID_COOKIE_ORIGINS.any { !cm.getCookie(it).isNullOrBlank() }
+    }.getOrDefault(false)
+
+    /**
+     * Clears ymvid.com cookies from Android WebView's persistent CookieManager and removes
+     * ymvid.com localStorage/WebStorage (which stores browser-code-v1 and re-injects it).
+     * Falls back to CookieManager.removeAllCookies only if ymvid cookies still remain.
+     */
+    fun clearYmvidWebViewData(onComplete: () -> Unit = {}) {
+        val cm = CookieManager.getInstance()
+        val namesToClear = LinkedHashSet<String>(KNOWN_YMVID_COOKIE_NAMES)
+        for (origin in YMVID_COOKIE_ORIGINS) {
+            val raw = runCatching { cm.getCookie(origin) }.getOrNull().orEmpty()
+            for (name in YmvidParser.parseCookieHeader(raw).keys) {
+                namesToClear.add(name)
+            }
+        }
+
+        val expiryAttrs = listOf(
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/",
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; Secure",
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; Domain=www.ymvid.com",
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; Domain=www.ymvid.com; Secure",
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; Domain=.ymvid.com",
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/; Domain=.ymvid.com; Secure",
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/login",
+            "Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-Age=0; Path=/login; Secure",
+        )
+
+        for (origin in YMVID_COOKIE_ORIGINS) {
+            for (name in namesToClear) {
+                for (attr in expiryAttrs) {
+                    cm.setCookie(origin, "$name=; $attr")
+                }
+            }
+        }
+        cm.flush()
+
+        runCatching {
+            val storage = WebStorage.getInstance()
+            storage.deleteOrigin("https://www.ymvid.com")
+            storage.deleteOrigin("https://ymvid.com")
+        }
+
+        // If any stubborn/HttpOnly/subpath cookie still remains for ymvid.com, clear all WebView cookies
+        // and invoke onComplete after the async removal finishes.
+        if (hasYmvidWebViewCookies()) {
+            cm.removeAllCookies {
+                cm.flush()
+                onComplete()
+            }
+        } else {
+            onComplete()
+        }
+    }
+
     fun showLoginWebView(
         context: Context,
         startUrl: String = Settings.LOGIN_URL,
@@ -60,6 +134,7 @@ internal object SettingsWebView {
 
         var currentUrl = targetUrl
         var dialogRef: Dialog? = null
+        var isDismissed = false
 
         val statusText = TextView(context).apply {
             id = View.generateViewId()
@@ -156,6 +231,32 @@ internal object SettingsWebView {
             id = View.generateViewId()
         }
 
+        lateinit var webView: WebView
+
+        val clearCookiesBtn = SettingsWidgets.pillBtn(
+            context,
+            "🗑 Clear & Reload",
+            Color.parseColor("#EF4444"),
+            theme.BG_CARD,
+            Color.parseColor("#DC2626")
+        ) {
+            Settings.removeSavedCookies()
+            YmvidProvider.onSessionChanged()
+            clearYmvidWebViewData {
+                mainHandler.post {
+                    if (isDismissed) return@post
+                    webView.clearCache(true)
+                    webView.clearHistory()
+                    webView.loadUrl(targetUrl)
+                    refreshCookieDisplay(targetUrl)
+                    onCookiesChanged()
+                    Toast.makeText(context, "WebView cookies cleared — reloading login", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }.apply {
+            id = View.generateViewId()
+        }
+
         val cursorHintText = TextView(context).apply {
             text = "D-pad: move cursor · OK: tap · BACK: buttons"
             textSize = 11f
@@ -167,11 +268,13 @@ internal object SettingsWebView {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(16.dp(context), 8.dp(context), 16.dp(context), 8.dp(context))
             addView(saveCookiesBtn)
+            addView(SettingsWidgets.hSpacer(context, 8))
+            addView(clearCookiesBtn)
             addView(SettingsWidgets.hSpacer(context, 12))
             addView(cursorHintText)
         }
 
-        val webView = WebView(context).apply {
+        webView = WebView(context).apply {
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -218,17 +321,9 @@ internal object SettingsWebView {
             }
         }
 
-        // Pre-seed any previously saved cookies into CookieManager before loading
-        Settings.getSavedCookies()?.let { saved ->
-            val cm = CookieManager.getInstance()
-            for (part in saved.split(';')) {
-                val trimmed = part.trim()
-                if (trimmed.contains('=')) {
-                    cm.setCookie("https://www.ymvid.com", trimmed)
-                }
-            }
-            cm.flush()
-        }
+        // Always start from a clean WebView session for ymvid.com; if saved cookies exist,
+        // re-seed only those after clearing so stale/banned cookies never linger.
+        val savedCookiesBeforeOpen = Settings.getSavedCookies()
 
         webViewContainer.addView(webView)
 
@@ -276,9 +371,12 @@ internal object SettingsWebView {
         cursorBtn.nextFocusRightId = closeBtn.id
         cursorBtn.nextFocusDownId = saveCookiesBtn.id
         closeBtn.nextFocusLeftId = cursorBtn.id
-        closeBtn.nextFocusDownId = saveCookiesBtn.id
+        closeBtn.nextFocusDownId = clearCookiesBtn.id
         saveCookiesBtn.nextFocusUpId = cursorBtn.id
-        saveCookiesBtn.nextFocusRightId = closeBtn.id
+        saveCookiesBtn.nextFocusRightId = clearCookiesBtn.id
+        clearCookiesBtn.nextFocusUpId = closeBtn.id
+        clearCookiesBtn.nextFocusLeftId = saveCookiesBtn.id
+        clearCookiesBtn.nextFocusRightId = closeBtn.id
 
         val titleBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -373,6 +471,7 @@ internal object SettingsWebView {
             setContentView(rootOverlay)
             setCancelable(true)
             setOnDismissListener {
+                isDismissed = true
                 // Auto-save cookies on dismiss if the user successfully logged in
                 val cookies = readCurrentCookies(currentUrl)
                 if (!cookies.isNullOrBlank() && cookies.contains("X-AUTH-TOKEN=", ignoreCase = true)) {
@@ -403,7 +502,23 @@ internal object SettingsWebView {
 
         webView.clearCache(true)
         webView.clearHistory()
-        webView.loadUrl(targetUrl)
+
+        clearYmvidWebViewData {
+            mainHandler.post {
+                if (isDismissed) return@post
+                if (!savedCookiesBeforeOpen.isNullOrBlank()) {
+                    val cm = CookieManager.getInstance()
+                    for (part in savedCookiesBeforeOpen.split(';')) {
+                        val trimmed = part.trim()
+                        if (trimmed.contains('=')) {
+                            cm.setCookie("https://www.ymvid.com", trimmed)
+                        }
+                    }
+                    cm.flush()
+                }
+                webView.loadUrl(targetUrl)
+            }
+        }
 
         rootOverlay.post { tvCursor.show() }
     }

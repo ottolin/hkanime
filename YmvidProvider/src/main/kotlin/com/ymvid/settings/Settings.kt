@@ -42,6 +42,7 @@ object Settings {
 
     fun removeSavedCookies() {
         setKey(SAVED_COOKIE_KEY, null as String?)
+        setKey(BROWSER_CODE_KEY, null as String?)
         sessionVersion++
     }
 
