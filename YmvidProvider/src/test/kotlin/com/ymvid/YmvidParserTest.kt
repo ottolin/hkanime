@@ -456,4 +456,113 @@ class YmvidParserTest {
             )
         )
     }
+
+    @Test
+    fun parseCheckPlayStatus_browserCodeHelpers_andMaintenanceDetection() {
+        // Heartbeat interval matches official web client (detail-play.js: 5 * 1000ms)
+        assertEquals(5_000L, YmvidProvider.HEARTBEAT_INTERVAL_MS)
+
+        // parseCheckPlayStatus distinguishes logged-in, guest, and error
+        assertEquals(
+            YmvidParser.PlayStatusResult.LOGGED_IN,
+            YmvidParser.parseCheckPlayStatus("""{"msg":"success","code":0,"data":1}"""),
+        )
+        assertEquals(
+            YmvidParser.PlayStatusResult.LOGGED_IN,
+            YmvidParser.parseCheckPlayStatus("""{"msg":"success","code":0,"data":"1"}"""),
+        )
+        assertEquals(
+            YmvidParser.PlayStatusResult.LOGGED_IN,
+            YmvidParser.parseCheckPlayStatus("""{"msg":"success","code":0,"data":true}"""),
+        )
+        assertEquals(
+            YmvidParser.PlayStatusResult.GUEST,
+            YmvidParser.parseCheckPlayStatus("""{"msg":"success","code":0,"data":0}"""),
+        )
+        assertEquals(
+            YmvidParser.PlayStatusResult.GUEST,
+            YmvidParser.parseCheckPlayStatus("""{"msg":"success","code":0,"data":"0"}"""),
+        )
+        assertEquals(
+            YmvidParser.PlayStatusResult.ERROR,
+            YmvidParser.parseCheckPlayStatus("""{"msg":"error","code":500,"data":1}"""),
+        )
+        assertEquals(YmvidParser.PlayStatusResult.ERROR, YmvidParser.parseCheckPlayStatus(""))
+
+        // extractBrowserCode and ensureBrowserCodeCookie
+        assertEquals(
+            "codeABC",
+            YmvidParser.extractBrowserCode("JSESSIONID=1; browser-code-v1=codeABC; X-AUTH-TOKEN=t"),
+        )
+        assertNull(YmvidParser.extractBrowserCode("JSESSIONID=1; X-AUTH-TOKEN=t"))
+        assertEquals(
+            "JSESSIONID=1; X-AUTH-TOKEN=t; browser-code-v1=stable123",
+            YmvidParser.ensureBrowserCodeCookie("JSESSIONID=1; X-AUTH-TOKEN=t", "stable123"),
+        )
+        assertEquals(
+            "browser-code-v1=existing; X-AUTH-TOKEN=t",
+            YmvidParser.ensureBrowserCodeCookie("browser-code-v1=existing; X-AUTH-TOKEN=t", "stable123"),
+        )
+
+        // Maintenance / rate-limit detection
+        assertTrue(YmvidParser.isMaintenanceOrRateLimited(429, "<html>Too Many Requests</html>"))
+        assertTrue(YmvidParser.isMaintenanceOrRateLimited(503, "<html>Service Unavailable</html>"))
+        assertTrue(YmvidParser.isMaintenanceOrRateLimited(200, "<html><body>系统维护中，请稍后再试</body></html>"))
+        assertTrue(YmvidParser.isMaintenanceOrRateLimited(200, "<html><body>Site is under maintenance</body></html>"))
+        assertTrue(YmvidParser.isMaintenanceOrRateLimited(200, "<html><body>您的访问过于频繁</body></html>"))
+        assertFalse(YmvidParser.isMaintenanceOrRateLimited(200, """{"msg":"success","code":0,"data":1}"""))
+        assertFalse(
+            YmvidParser.isMaintenanceOrRateLimited(
+                200,
+                """<div class="list-content"><div class="grid-content">维护者动画</div></div>""",
+            )
+        )
+        assertFalse(
+            YmvidParser.isMaintenanceOrRateLimited(
+                200,
+                """<ul class="play-list"><li class="item">01</li></ul>""",
+            )
+        )
+    }
+
+    @Test
+    fun rewriteM3u8ForProxy_rewritesSegmentsAndAuxiliaryUrisAndParsesDurations() {
+        val m3u8 = """
+            #EXTM3U
+            #EXT-X-VERSION:6
+            #EXT-X-TARGETDURATION:12
+            #EXT-X-KEY:METHOD=AES-128,URI="/keys/k1.key"
+            #EXTINF:10.010000,
+            https://v.acvid.top/video/a/001.ts?e=1&t=abc
+            #EXTINF:5.25,
+            https://v.acvid.top/video/a/002.ts?e=1&t=abc
+            #EXT-X-ENDLIST
+        """.trimIndent()
+
+        val rewritten = YmvidParser.rewriteM3u8ForProxy(
+            m3u8Text = m3u8,
+            baseUrl = "https://www.ymvid.com/allocate/playlist/xyz?t=123&vId=7066",
+            segmentProxyUrl = { idx -> "http://127.0.0.1:9999/seg/tok/$idx.ts" },
+            auxiliaryProxyUrl = { idx -> "http://127.0.0.1:9999/aux/tok/$idx" },
+        )
+
+        assertEquals(2, rewritten.segmentUrls.size)
+        assertEquals("https://v.acvid.top/video/a/001.ts?e=1&t=abc", rewritten.segmentUrls[0])
+        assertEquals("https://v.acvid.top/video/a/002.ts?e=1&t=abc", rewritten.segmentUrls[1])
+        assertEquals(listOf(10010L, 5250L), rewritten.segmentDurationsMs)
+        assertEquals(listOf("https://www.ymvid.com/keys/k1.key"), rewritten.auxiliaryUrls)
+        assertTrue(rewritten.playlistText.contains("http://127.0.0.1:9999/seg/tok/0.ts"))
+        assertTrue(rewritten.playlistText.contains("http://127.0.0.1:9999/seg/tok/1.ts"))
+        assertTrue(rewritten.playlistText.contains("""URI="http://127.0.0.1:9999/aux/tok/0""""))
+        assertFalse(rewritten.playlistText.contains("v.acvid.top"))
+
+        // Set-Cookie header parsing
+        val parsedCookies = YmvidParser.parseSetCookieHeaders(
+            listOf(
+                "JSESSIONID=NEW999; Path=/; HttpOnly",
+                "X-AUTH-TOKEN=tok-2; Path=/; Secure",
+            )
+        )
+        assertEquals(mapOf("JSESSIONID" to "NEW999", "X-AUTH-TOKEN" to "tok-2"), parsedCookies)
+    }
 }

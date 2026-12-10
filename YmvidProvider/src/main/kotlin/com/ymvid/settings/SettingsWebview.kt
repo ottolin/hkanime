@@ -27,6 +27,8 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import com.ymvid.YmvidParser
+import com.ymvid.YmvidProvider
 import com.ymvid.settings.SettingsTheme.dp
 
 /**
@@ -46,6 +48,10 @@ internal object SettingsWebView {
         startUrl: String = Settings.LOGIN_URL,
         onCookiesChanged: () -> Unit = {}
     ) {
+        // Stop any background playback heartbeat before opening WebView so the
+        // login browser session never overlaps with an active background heartbeat.
+        YmvidProvider.stopPlayStatusHeartbeat()
+
         val theme = SettingsTheme
         val mainHandler = Handler(Looper.getMainLooper())
         val targetUrl = startUrl.trim().let {
@@ -114,6 +120,17 @@ internal object SettingsWebView {
             Log.d(TAG, "Login WebView cookies for $url (loggedIn=$loggedIn)")
         }
 
+        fun saveNormalizedCookies(rawCookies: String) {
+            val extractedCode = YmvidParser.extractBrowserCode(rawCookies)
+            val stableCode = extractedCode
+                ?: Settings.getBrowserCode()
+                ?: YmvidParser.generateBrowserCode()
+            Settings.saveBrowserCode(stableCode)
+            val normalized = YmvidParser.ensureBrowserCodeCookie(rawCookies, stableCode)
+            Settings.saveCookies(normalized)
+            YmvidProvider.onSessionChanged()
+        }
+
         val saveCookiesBtn = SettingsWidgets.pillBtn(
             context,
             "💾 Save Cookies",
@@ -123,7 +140,7 @@ internal object SettingsWebView {
         ) {
             val cookies = readCurrentCookies(currentUrl)
             if (!cookies.isNullOrBlank()) {
-                Settings.saveCookies(cookies)
+                saveNormalizedCookies(cookies)
                 refreshCookieDisplay(currentUrl)
                 onCookiesChanged()
                 val msg = if (cookies.contains("X-AUTH-TOKEN=", ignoreCase = true)) {
@@ -359,7 +376,7 @@ internal object SettingsWebView {
                 // Auto-save cookies on dismiss if the user successfully logged in
                 val cookies = readCurrentCookies(currentUrl)
                 if (!cookies.isNullOrBlank() && cookies.contains("X-AUTH-TOKEN=", ignoreCase = true)) {
-                    Settings.saveCookies(cookies)
+                    saveNormalizedCookies(cookies)
                 }
                 tvCursor.destroy()
                 webView.stopLoading()

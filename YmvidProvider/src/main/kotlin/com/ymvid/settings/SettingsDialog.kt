@@ -17,6 +17,7 @@ import android.widget.Toast
 import com.lagradost.cloudstream3.CloudStreamApp
 import com.lagradost.cloudstream3.app
 import com.ymvid.YmvidParser
+import com.ymvid.YmvidProvider
 import com.ymvid.settings.SettingsTheme.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +67,10 @@ internal object SettingsDialog {
                         is String  -> CloudStreamApp.setKey(key, value)
                         null       -> CloudStreamApp.setKey(key, null as String?)
                     }
+                }
+                if (pending.isNotEmpty()) {
+                    Settings.bumpSessionVersion()
+                    YmvidProvider.onSessionChanged()
                 }
                 onSave()
             }
@@ -240,7 +245,13 @@ internal object SettingsDialog {
             .setPositiveButton("Save") { _, _ ->
                 val raw = input.text?.toString()?.trim().orEmpty()
                 if (raw.isNotEmpty()) {
-                    Settings.saveCookies(raw)
+                    val extractedCode = YmvidParser.extractBrowserCode(raw)
+                    val stableCode = extractedCode
+                        ?: Settings.getBrowserCode()
+                        ?: YmvidParser.generateBrowserCode()
+                    Settings.saveBrowserCode(stableCode)
+                    Settings.saveCookies(YmvidParser.ensureBrowserCodeCookie(raw, stableCode))
+                    YmvidProvider.onSessionChanged()
                     onSaved()
                     Toast.makeText(context, "Cookies saved!", Toast.LENGTH_SHORT).show()
                 } else {
@@ -399,14 +410,20 @@ internal object SettingsDialog {
             verifySubtitle.setTextColor(theme.TEXT_SECONDARY)
             val mainHandler = Handler(Looper.getMainLooper())
             CoroutineScope(Dispatchers.IO).launch {
-                val (_, cookies) = YmvidParser.resolveSessionCookies(saved)
+                val fallbackCode = Settings.getBrowserCode()
+                    ?: YmvidParser.generateBrowserCode().also { Settings.saveBrowserCode(it) }
+                val (_, cookies) = YmvidParser.resolveSessionCookies(saved) { fallbackCode }
                 val testUrl = YmvidParser.buildListingUrl("c1-s0-v0-l0-t0-y0/time_desc", 5)
                 val headers = mapOf(
                     "User-Agent" to SettingsWebView.LOGIN_USER_AGENT,
-                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
                     "Accept-Language" to "zh-HK,zh;q=0.9,en;q=0.8",
                     "Referer" to YmvidParser.buildListingUrl("c1-s0-v0-l0-t0-y0/time_desc", 4),
                     "Cookie" to YmvidParser.formatCookieHeader(cookies),
+                    "Sec-Fetch-Dest" to "document",
+                    "Sec-Fetch-Mode" to "navigate",
+                    "Sec-Fetch-Site" to "same-origin",
+                    "Upgrade-Insecure-Requests" to "1",
                 )
                 val result = runCatching {
                     val resp = app.get(
@@ -419,21 +436,31 @@ internal object SettingsDialog {
                     }
                     val finalUrl = resp.url
                     val html = resp.text
-                    val items = if (resp.code in 200..299 &&
+                    val maintenance = YmvidParser.isMaintenanceOrRateLimited(resp.code, html)
+                    val items = if (!maintenance && resp.code in 200..299 &&
                         YmvidParser.isAuthenticatedListingResponse(finalUrl, html)
                     ) {
                         YmvidParser.parseListingPage(html).items
                     } else {
                         emptyList()
                     }
-                    Triple(items.isNotEmpty(), items.size, finalUrl)
+                    listOf(items.isNotEmpty(), items.size, finalUrl, maintenance, resp.code)
                 }
                 mainHandler.post {
-                    result.onSuccess { (loggedIn, itemCount, finalUrl) ->
+                    result.onSuccess { res ->
+                        val loggedIn = res[0] as Boolean
+                        val itemCount = res[1] as Int
+                        val finalUrl = res[2] as String
+                        val maintenance = res[3] as Boolean
+                        val statusCode = res[4] as Int
                         if (loggedIn) {
                             verifySubtitle.text = "✓ Verified logged in (page 5 loaded: $itemCount items)"
                             verifySubtitle.setTextColor(Color.parseColor("#10B981"))
                             Toast.makeText(context, "Login verified!", Toast.LENGTH_SHORT).show()
+                        } else if (maintenance) {
+                            verifySubtitle.text = "⚠ Server returned rate-limit / maintenance (HTTP $statusCode)"
+                            verifySubtitle.setTextColor(Color.parseColor("#F59E0B"))
+                            Toast.makeText(context, "Rate-limited / maintenance (HTTP $statusCode)", Toast.LENGTH_SHORT).show()
                         } else {
                             val reason = if (finalUrl.contains("/login", ignoreCase = true)) {
                                 "redirected to /login"
@@ -462,6 +489,7 @@ internal object SettingsDialog {
             badgeBorderColor = Color.parseColor("#DC2626")
         ) {
             Settings.removeSavedCookies()
+            YmvidProvider.onSessionChanged()
             refreshStatus()
             loginRow.requestFocus()
             Toast.makeText(context, "Saved cookies removed", Toast.LENGTH_SHORT).show()

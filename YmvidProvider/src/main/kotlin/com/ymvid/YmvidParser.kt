@@ -103,6 +103,109 @@ internal object YmvidParser {
         val url: String,
     )
 
+    data class RewrittenM3u8(
+        val playlistText: String,
+        val segmentUrls: List<String>,
+        val segmentDurationsMs: List<Long>,
+        val auxiliaryUrls: List<String>,
+    )
+
+    private val extInfDurationRegex = Regex("""^#EXTINF:\s*([0-9]+(?:\.[0-9]+)?)""", RegexOption.IGNORE_CASE)
+    private val tagUriAttrRegex = Regex("""URI="([^"]+)"""")
+
+    fun resolveRelativeUrl(raw: String?, baseUrl: String): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        return when {
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            else -> runCatching {
+                java.net.URI(baseUrl).resolve(trimmed).toString()
+            }.getOrElse { resolveUrl(trimmed) }
+        }
+    }
+
+    /**
+     * Rewrites an HLS media playlist so every segment URI points to a local proxy URL
+     * while recording the upstream segment URLs and `#EXTINF` durations.
+     */
+    fun rewriteM3u8ForProxy(
+        m3u8Text: String,
+        baseUrl: String,
+        segmentProxyUrl: (index: Int) -> String,
+        auxiliaryProxyUrl: (index: Int) -> String = { idx -> segmentProxyUrl(idx) },
+    ): RewrittenM3u8 {
+        val segmentUrls = mutableListOf<String>()
+        val segmentDurationsMs = mutableListOf<Long>()
+        val auxiliaryUrls = mutableListOf<String>()
+        val outLines = mutableListOf<String>()
+        var pendingDurationMs = 0L
+
+        for (rawLine in m3u8Text.lineSequence()) {
+            val line = rawLine.trimEnd('\r')
+            val trimmed = line.trim()
+            if (trimmed.isEmpty()) {
+                outLines.add(line)
+                continue
+            }
+            if (trimmed.startsWith("#")) {
+                extInfDurationRegex.find(trimmed)?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.let { secs ->
+                    pendingDurationMs = (secs * 1000.0).toLong().coerceAtLeast(0L)
+                }
+                if (trimmed.contains("URI=\"")) {
+                    val rewrittenTag = tagUriAttrRegex.replace(line) { match ->
+                        val resolved = resolveRelativeUrl(match.groupValues[1], baseUrl)
+                        if (resolved.isEmpty()) {
+                            match.value
+                        } else {
+                            val auxIdx = auxiliaryUrls.size
+                            auxiliaryUrls.add(resolved)
+                            """URI="${auxiliaryProxyUrl(auxIdx)}""""
+                        }
+                    }
+                    outLines.add(rewrittenTag)
+                } else {
+                    outLines.add(line)
+                }
+                continue
+            }
+
+            val resolvedSeg = resolveRelativeUrl(trimmed, baseUrl)
+            if (resolvedSeg.isEmpty()) {
+                outLines.add(line)
+                continue
+            }
+            val segIdx = segmentUrls.size
+            segmentUrls.add(resolvedSeg)
+            segmentDurationsMs.add(pendingDurationMs)
+            pendingDurationMs = 0L
+            outLines.add(segmentProxyUrl(segIdx))
+        }
+
+        return RewrittenM3u8(
+            playlistText = outLines.joinToString("\n"),
+            segmentUrls = segmentUrls,
+            segmentDurationsMs = segmentDurationsMs,
+            auxiliaryUrls = auxiliaryUrls,
+        )
+    }
+
+    fun parseSetCookieHeaders(setCookieHeaders: List<String>): Map<String, String> {
+        if (setCookieHeaders.isEmpty()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        for (header in setCookieHeaders) {
+            val firstPair = header.substringBefore(';').trim()
+            val eqIdx = firstPair.indexOf('=')
+            if (eqIdx <= 0) continue
+            val key = firstPair.substring(0, eqIdx).trim()
+            val value = firstPair.substring(eqIdx + 1).trim()
+            if (key.isNotEmpty()) {
+                result[key] = value
+            }
+        }
+        return result
+    }
+
     fun resolveUrl(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return ""
@@ -569,10 +672,32 @@ internal object YmvidParser {
         return parseListingPage(html).items.isNotEmpty()
     }
 
+    enum class PlayStatusResult {
+        LOGGED_IN,
+        GUEST,
+        ERROR,
+    }
+
+    fun extractBrowserCode(rawCookie: String?): String? {
+        return parseCookieHeader(rawCookie).entries
+            .firstOrNull { it.key.equals(BROWSER_CODE_COOKIE, ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    fun ensureBrowserCodeCookie(rawCookie: String?, browserCode: String): String {
+        val parsed = parseCookieHeader(rawCookie).toMutableMap()
+        val hasExisting = parsed.keys.any { it.equals(BROWSER_CODE_COOKIE, ignoreCase = true) }
+        if (!hasExisting && browserCode.isNotBlank()) {
+            parsed[BROWSER_CODE_COOKIE] = browserCode.trim()
+        }
+        return formatCookieHeader(parsed)
+    }
+
     /**
      * Merges saved account cookies with a guaranteed `browser-code-v1` entry.
      * Reuses the saved `browser-code-v1` if present so it stays bound to the login session;
-     * otherwise generates a fresh UTC-dated XXTEA browser code.
+     * otherwise uses the provided fallback browser code.
      */
     fun resolveSessionCookies(
         rawSavedCookie: String?,
@@ -600,12 +725,59 @@ internal object YmvidParser {
         "sessionId" to sessionId,
     )
 
-    fun isCheckPlayStatusOk(jsonText: String?): Boolean {
-        if (jsonText.isNullOrBlank()) return false
+    fun buildCheckPlayStatusJson(
+        videoId: String,
+        seriesId: String,
+        sessionId: String,
+    ): String = mapper.writeValueAsString(
+        buildCheckPlayStatusPayload(videoId, seriesId, sessionId)
+    )
+
+    fun parseCheckPlayStatus(jsonText: String?): PlayStatusResult {
+        if (jsonText.isNullOrBlank()) return PlayStatusResult.ERROR
         return runCatching {
-            val resp: RawApiIntResponse = mapper.readValue(jsonText)
-            resp.code == 0
-        }.getOrDefault(false)
+            val root = mapper.readTree(jsonText)
+            if (root.path("code").asInt(-1) != 0) return PlayStatusResult.ERROR
+            val data = root.path("data")
+            val loggedIn = when {
+                data.isBoolean -> data.asBoolean()
+                data.isNumber -> data.asInt() == 1
+                data.isTextual -> {
+                    val text = data.asText("").trim()
+                    text == "1" || text.equals("true", ignoreCase = true)
+                }
+                else -> false
+            }
+            if (loggedIn) PlayStatusResult.LOGGED_IN else PlayStatusResult.GUEST
+        }.getOrDefault(PlayStatusResult.ERROR)
+    }
+
+    fun isCheckPlayStatusOk(jsonText: String?): Boolean {
+        return parseCheckPlayStatus(jsonText) != PlayStatusResult.ERROR
+    }
+
+    fun isMaintenanceOrRateLimited(statusCode: Int, body: String?): Boolean {
+        if (statusCode == 429 || statusCode == 503) return true
+        val text = body?.trim().orEmpty()
+        if (text.isEmpty()) return statusCode >= 500
+        // Normal JSON API responses or rendered listing/search/play pages are not maintenance pages
+        if (text.startsWith("{") || text.startsWith("[")) return false
+        if (text.contains("grid-content") || text.contains("play-list") || text.contains("search-list")) {
+            return false
+        }
+        val lower = text.lowercase(Locale.ROOT)
+        return lower.contains("under maintenance") ||
+            lower.contains("too many requests") ||
+            lower.contains("系统维护") ||
+            lower.contains("系統維護") ||
+            lower.contains("网站维护") ||
+            lower.contains("網站維護") ||
+            lower.contains("维护中") ||
+            lower.contains("維護中") ||
+            lower.contains("访问过于频繁") ||
+            lower.contains("訪問過於頻繁") ||
+            lower.contains("请求过于频繁") ||
+            lower.contains("請求過於頻繁")
     }
 
     fun xxteaEncrypt(plainText: String, key: ByteArray = XXTEA_DEFAULT_KEY): String {
