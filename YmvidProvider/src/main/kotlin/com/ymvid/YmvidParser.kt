@@ -733,6 +733,39 @@ internal object YmvidParser {
         buildCheckPlayStatusPayload(videoId, seriesId, sessionId)
     )
 
+    private fun escapeJsString(value: String): String = buildString(value.length + 8) {
+        for (ch in value) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '\'' -> append("\\'")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '<' -> append("\\u003C")
+                '>' -> append("\\u003E")
+                else -> append(ch)
+            }
+        }
+    }
+
+    /**
+     * Builds a tiny same-origin bootstrap page for WebView.loadDataWithBaseURL("https://www.ymvid.com/", ...)
+     * that seeds `localStorage["browser-code-v1"]` and cookie `browser-code-v1` BEFORE `/login` loads,
+     * so `script.js`'s `getBrowserCode()` uses the chosen code instead of regenerating the deterministic
+     * Android TV FingerprintJS visitorId.
+     */
+    fun buildWebViewBootstrapHtml(browserCode: String, targetUrl: String): String {
+        val safeCode = escapeJsString(browserCode.trim())
+        val safeUrl = escapeJsString(targetUrl.trim())
+        return """<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><script>
+try {
+  localStorage.setItem('$BROWSER_CODE_COOKIE', '$safeCode');
+  document.cookie = '$BROWSER_CODE_COOKIE=$safeCode; max-age=2592000; Path=/';
+} catch (e) {}
+window.location.replace('$safeUrl');
+</script></body></html>"""
+    }
+
     fun parseCheckPlayStatus(jsonText: String?): PlayStatusResult {
         if (jsonText.isNullOrBlank()) return PlayStatusResult.ERROR
         return runCatching {

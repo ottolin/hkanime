@@ -154,7 +154,7 @@ class YmvidProvider : MainAPI() {
             ?.value
             ?.takeIf { it.isNotBlank() }
         val userAgent = if (!normalizedSavedCookie.isNullOrBlank()) {
-            SettingsWebView.LOGIN_USER_AGENT
+            Settings.getSavedUserAgent() ?: SettingsWebView.LOGIN_USER_AGENT
         } else {
             DEFAULT_USER_AGENT
         }

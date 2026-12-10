@@ -143,7 +143,11 @@ internal class TvTouchCursor(
             KeyEvent.KEYCODE_DPAD_CENTER,
             KeyEvent.KEYCODE_ENTER,
             KeyEvent.KEYCODE_NUMPAD_ENTER,
-            KeyEvent.KEYCODE_BUTTON_A -> performTap()
+            KeyEvent.KEYCODE_BUTTON_A -> {
+                if (event.repeatCount == 0) {
+                    performTap()
+                }
+            }
         }
         return true
     }

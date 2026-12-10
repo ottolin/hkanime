@@ -250,6 +250,7 @@ internal object SettingsDialog {
                         ?: Settings.getBrowserCode()
                         ?: YmvidParser.generateBrowserCode()
                     Settings.saveBrowserCode(stableCode)
+                    Settings.saveUserAgent(Settings.DESKTOP_USER_AGENT)
                     Settings.saveCookies(YmvidParser.ensureBrowserCodeCookie(raw, stableCode))
                     YmvidProvider.onSessionChanged()
                     onSaved()
@@ -416,7 +417,7 @@ internal object SettingsDialog {
                 val (_, cookies) = YmvidParser.resolveSessionCookies(saved) { fallbackCode }
                 val testUrl = YmvidParser.buildListingUrl("c1-s0-v0-l0-t0-y0/time_desc", 5)
                 val headers = mapOf(
-                    "User-Agent" to SettingsWebView.LOGIN_USER_AGENT,
+                    "User-Agent" to (Settings.getSavedUserAgent() ?: SettingsWebView.LOGIN_USER_AGENT),
                     "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
                     "Accept-Language" to "zh-HK,zh;q=0.9,en;q=0.8",
                     "Referer" to YmvidParser.buildListingUrl("c1-s0-v0-l0-t0-y0/time_desc", 4),

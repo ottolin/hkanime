@@ -564,5 +564,21 @@ class YmvidParserTest {
             )
         )
         assertEquals(mapOf("JSESSIONID" to "NEW999", "X-AUTH-TOKEN" to "tok-2"), parsedCookies)
+
+        // WebView bootstrap HTML seeds localStorage + cookie before redirecting
+        val freshCode = YmvidParser.generateBrowserCode(
+            visitorId = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4",
+            utcDate = "2026-12-10",
+        )
+        assertEquals(64, freshCode.length)
+        val bootstrap = YmvidParser.buildWebViewBootstrapHtml(freshCode, "https://www.ymvid.com/login")
+        assertTrue(bootstrap.contains("localStorage.setItem('browser-code-v1', '$freshCode')"))
+        assertTrue(bootstrap.contains("document.cookie = 'browser-code-v1=$freshCode; max-age=2592000; Path=/'"))
+        assertTrue(bootstrap.contains("window.location.replace('https://www.ymvid.com/login')"))
+
+        // Escapes quotes/angle brackets safely
+        val escaped = YmvidParser.buildWebViewBootstrapHtml("a'b</script>", "https://www.ymvid.com/login")
+        assertFalse(escaped.contains("a'b</script>"))
+        assertTrue(escaped.contains("a\\'b\\u003C/script\\u003E"))
     }
 }

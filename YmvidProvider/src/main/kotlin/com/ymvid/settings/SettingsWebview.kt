@@ -17,8 +17,11 @@ import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebStorage
 import android.webkit.WebView
@@ -43,6 +46,92 @@ internal object SettingsWebView {
 
     internal const val LOGIN_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    private const val LOGIN_HELPER_JS = """
+(function() {
+  if (window.__ymvidHelperInstalled) return;
+  window.__ymvidHelperInstalled = true;
+
+  // 1. Prevent Android TV keyboard auto-caps/autocorrect and trim non-password fields
+  var inputs = document.querySelectorAll('input');
+  for (var i = 0; i < inputs.length; i++) {
+    var inp = inputs[i];
+    inp.setAttribute('autocapitalize', 'off');
+    inp.setAttribute('autocorrect', 'off');
+    inp.setAttribute('spellcheck', 'false');
+    if (inp.type !== 'password') {
+      inp.addEventListener('blur', function() {
+        if (this.value) this.value = this.value.trim();
+      });
+    } else if (!inp.dataset.ymvidToggleAdded) {
+      inp.dataset.ymvidToggleAdded = '1';
+      var parent = inp.parentElement;
+      if (parent) {
+        if (getComputedStyle(parent).position === 'static') {
+          parent.style.position = 'relative';
+        }
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = '👁';
+        btn.style.cssText = 'position:absolute;right:8px;top:50%;transform:translateY(-50%);background:#1E293B;color:#F8FAFC;border:1px solid #475569;border-radius:6px;padding:4px 8px;font-size:13px;z-index:10;cursor:pointer;';
+        (function(targetInput, toggleBtn) {
+          toggleBtn.addEventListener('click', function(e) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (targetInput.type === 'password') {
+              targetInput.type = 'text';
+              toggleBtn.textContent = '🙈';
+            } else {
+              targetInput.type = 'password';
+              toggleBtn.textContent = '👁';
+            }
+          });
+        })(inp, btn);
+        parent.appendChild(btn);
+      }
+    }
+  }
+
+  // 2. Observe /login, /register, /send XHR responses so Android TV shows exact error reasons
+  var origOpen = XMLHttpRequest.prototype.open;
+  var origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function(method, url) {
+    this.__ymvidUrl = String(url || '');
+    return origOpen.apply(this, arguments);
+  };
+  XMLHttpRequest.prototype.send = function() {
+    var xhr = this;
+    var url = xhr.__ymvidUrl || '';
+    if (url.indexOf('/login') !== -1 || url.indexOf('/register') !== -1 || url.indexOf('/send') !== -1 || url.indexOf('/forget_pwd') !== -1) {
+      xhr.addEventListener('load', function() {
+        try {
+          var detail = '';
+          try {
+            var j = JSON.parse(xhr.responseText || '{}');
+            detail = (j.code === 0 ? 'OK: ' : '') + (j.msg || xhr.responseText || '');
+          } catch (e) {
+            detail = (xhr.responseText || '').replace(/<[^>]*>/g, ' ').trim().slice(0, 120);
+          }
+          if (window.YmvidLoginBridge) {
+            window.YmvidLoginBridge.onAuthEvent(url, xhr.status, detail);
+          }
+        } catch (e) {}
+      });
+      xhr.addEventListener('error', function() {
+        if (window.YmvidLoginBridge) {
+          window.YmvidLoginBridge.onAuthEvent(url, 0, 'NetworkError');
+        }
+      });
+      xhr.addEventListener('timeout', function() {
+        if (window.YmvidLoginBridge) {
+          window.YmvidLoginBridge.onAuthEvent(url, 0, 'Timeout (5s)');
+        }
+      });
+    }
+    return origSend.apply(this, arguments);
+  };
+})();
+"""
 
     private val YMVID_COOKIE_ORIGINS = listOf(
         "https://www.ymvid.com",
@@ -195,15 +284,57 @@ internal object SettingsWebView {
             Log.d(TAG, "Login WebView cookies for $url (loggedIn=$loggedIn)")
         }
 
+        var activeBrowserCode = ""
+
         fun saveNormalizedCookies(rawCookies: String) {
             val extractedCode = YmvidParser.extractBrowserCode(rawCookies)
             val stableCode = extractedCode
+                ?: activeBrowserCode.takeIf { it.isNotBlank() }
                 ?: Settings.getBrowserCode()
                 ?: YmvidParser.generateBrowserCode()
             Settings.saveBrowserCode(stableCode)
+            Settings.saveUserAgent(LOGIN_USER_AGENT)
             val normalized = YmvidParser.ensureBrowserCodeCookie(rawCookies, stableCode)
             Settings.saveCookies(normalized)
             YmvidProvider.onSessionChanged()
+        }
+
+        lateinit var webView: WebView
+
+        fun bootstrapAndLoad(url: String, browserCode: String, seedCookies: String?) {
+            activeBrowserCode = browserCode
+            Settings.saveBrowserCode(browserCode)
+            clearYmvidWebViewData {
+                mainHandler.post {
+                    if (isDismissed) return@post
+                    val cm = CookieManager.getInstance()
+                    if (!seedCookies.isNullOrBlank()) {
+                        for (part in seedCookies.split(';')) {
+                            val trimmed = part.trim()
+                            if (trimmed.contains('=')) {
+                                cm.setCookie("https://www.ymvid.com", trimmed)
+                            }
+                        }
+                    }
+                    cm.setCookie(
+                        "https://www.ymvid.com",
+                        "${YmvidParser.BROWSER_CODE_COOKIE}=$browserCode; Max-Age=2592000; Path=/"
+                    )
+                    cm.flush()
+                    webView.clearCache(true)
+                    webView.clearHistory()
+                    // Seed localStorage['browser-code-v1'] on https://www.ymvid.com BEFORE /login loads
+                    // so script.js skips deterministic FingerprintJS and uses our chosen browserCode.
+                    val bootstrapHtml = YmvidParser.buildWebViewBootstrapHtml(browserCode, url)
+                    webView.loadDataWithBaseURL(
+                        "https://www.ymvid.com/",
+                        bootstrapHtml,
+                        "text/html",
+                        "UTF-8",
+                        null,
+                    )
+                }
+            }
         }
 
         val saveCookiesBtn = SettingsWidgets.pillBtn(
@@ -231,27 +362,22 @@ internal object SettingsWebView {
             id = View.generateViewId()
         }
 
-        lateinit var webView: WebView
-
         val clearCookiesBtn = SettingsWidgets.pillBtn(
             context,
-            "🗑 Clear & Reload",
+            "🗑 New ID & Reload",
             Color.parseColor("#EF4444"),
             theme.BG_CARD,
             Color.parseColor("#DC2626")
         ) {
             Settings.removeSavedCookies()
             YmvidProvider.onSessionChanged()
-            clearYmvidWebViewData {
-                mainHandler.post {
-                    if (isDismissed) return@post
-                    webView.clearCache(true)
-                    webView.clearHistory()
-                    webView.loadUrl(targetUrl)
-                    refreshCookieDisplay(targetUrl)
-                    onCookiesChanged()
-                    Toast.makeText(context, "WebView cookies cleared — reloading login", Toast.LENGTH_SHORT).show()
-                }
+            val freshCode = YmvidParser.generateBrowserCode()
+            bootstrapAndLoad(targetUrl, freshCode, seedCookies = null)
+            mainHandler.post {
+                cookieText.text = "Fresh browser-code-v1 (${freshCode.take(10)}…) — reloading login"
+                cookieText.setTextColor(Color.parseColor("#60A5FA"))
+                onCookiesChanged()
+                Toast.makeText(context, "Cookies cleared & new browser-code generated", Toast.LENGTH_SHORT).show()
             }
         }.apply {
             id = View.generateViewId()
@@ -300,6 +426,27 @@ internal object SettingsWebView {
             CookieManager.getInstance().setAcceptCookie(true)
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
+            addJavascriptInterface(
+                object {
+                    @JavascriptInterface
+                    fun onAuthEvent(endpoint: String, status: Int, detail: String) {
+                        Log.d(TAG, "Auth XHR $endpoint -> HTTP $status: $detail")
+                        mainHandler.post {
+                            if (isDismissed) return@post
+                            val cleanDetail = detail.trim().ifEmpty { "HTTP $status" }
+                            if (status in 200..299 && cleanDetail.startsWith("OK:")) {
+                                cookieText.text = "✓ $endpoint: ${cleanDetail.removePrefix("OK:").trim()}"
+                                cookieText.setTextColor(Color.parseColor("#10B981"))
+                            } else {
+                                cookieText.text = "✗ $endpoint (HTTP $status): $cleanDetail"
+                                cookieText.setTextColor(Color.parseColor("#EF4444"))
+                            }
+                        }
+                    }
+                },
+                "YmvidLoginBridge"
+            )
+
             webChromeClient = object : WebChromeClient() {
                 override fun onProgressChanged(view: WebView, newProgress: Int) {
                     progressBar.progress = newProgress
@@ -315,6 +462,42 @@ internal object SettingsWebView {
                 override fun onPageFinished(view: WebView, url: String) {
                     updateStatus(url)
                     refreshCookieDisplay(url)
+                    if (url.contains("/login", ignoreCase = true) ||
+                        url.contains("/register", ignoreCase = true) ||
+                        url.contains("/forget_pwd", ignoreCase = true)
+                    ) {
+                        view.evaluateJavascript(LOGIN_HELPER_JS, null)
+                    }
+                }
+
+                override fun onReceivedHttpError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    errorResponse: WebResourceResponse
+                ) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request.isForMainFrame) {
+                        val statusCode = errorResponse.statusCode
+                        mainHandler.post {
+                            if (isDismissed) return@post
+                            cookieText.text = "⚠ Page returned HTTP $statusCode — tap New ID & Reload if throttled"
+                            cookieText.setTextColor(Color.parseColor("#F59E0B"))
+                        }
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView,
+                    request: WebResourceRequest,
+                    error: WebResourceError
+                ) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && request.isForMainFrame) {
+                        val desc = error.description
+                        mainHandler.post {
+                            if (isDismissed) return@post
+                            cookieText.text = "⚠ Load error: $desc"
+                            cookieText.setTextColor(Color.parseColor("#EF4444"))
+                        }
+                    }
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = false
@@ -500,25 +683,17 @@ internal object SettingsWebView {
             window?.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
         }
 
-        webView.clearCache(true)
-        webView.clearHistory()
-
-        clearYmvidWebViewData {
-            mainHandler.post {
-                if (isDismissed) return@post
-                if (!savedCookiesBeforeOpen.isNullOrBlank()) {
-                    val cm = CookieManager.getInstance()
-                    for (part in savedCookiesBeforeOpen.split(';')) {
-                        val trimmed = part.trim()
-                        if (trimmed.contains('=')) {
-                            cm.setCookie("https://www.ymvid.com", trimmed)
-                        }
-                    }
-                    cm.flush()
-                }
-                webView.loadUrl(targetUrl)
-            }
+        val initialBrowserCode = if (!savedCookiesBeforeOpen.isNullOrBlank()) {
+            YmvidParser.extractBrowserCode(savedCookiesBeforeOpen)
+                ?: Settings.getBrowserCode()
+                ?: YmvidParser.generateBrowserCode()
+        } else {
+            // Fresh login after clearing cookies: always rotate to a brand-new browser-code-v1
+            // so we never reuse a previously flagged Android TV FingerprintJS hash.
+            YmvidParser.generateBrowserCode()
         }
+
+        bootstrapAndLoad(targetUrl, initialBrowserCode, seedCookies = savedCookiesBeforeOpen)
 
         rootOverlay.post { tvCursor.show() }
     }
