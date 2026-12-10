@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class YmvidHlsProxyTest {
 
@@ -30,7 +31,7 @@ class YmvidHlsProxyTest {
         val playlistHits = AtomicInteger(0)
         val heartbeatHits = AtomicInteger(0)
         val heartbeatStatusCode = AtomicInteger(200)
-        val heartbeatResponseBody = java.util.concurrent.atomic.AtomicReference("""{"msg":"success","code":0,"data":1}""")
+        val heartbeatResponseBody = AtomicReference("""{"msg":"success","code":0,"data":1}""")
 
         val upstreamServer = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
         val upstreamPort = upstreamServer.localPort
@@ -142,14 +143,15 @@ class YmvidHlsProxyTest {
                 isLoggedIn = true,
                 authToken = "secret-tok",
             )
-            val proxyPlaylistUrl = proxy.startSession(
+            val proxyPlaylistUrl = proxy.prepareSession(
                 YmvidHlsProxy.PlaybackConfig(
                     mainUrl = mainUrl,
-                    playlistUrl = "$mainUrl/allocate/playlist/test?t=sk1&vId=7066",
                     playUrl = "$mainUrl/play/7066/119232",
                     videoId = "7066",
                     seriesId = "119232",
-                    sessionId = "sk1",
+                    encryptedPlayUrl = YmvidParser.xxteaEncrypt("/allocate/playlist/test?t=old"),
+                    preResolvedPlaylistUrl = "$mainUrl/allocate/playlist/test?t=sk1&vId=7066",
+                    preResolvedSessionId = "sk1",
                     initialAuth = auth,
                     resolveCurrentAuth = { auth },
                     isRateLimited = { rateLimited.get() },
@@ -241,6 +243,225 @@ class YmvidHlsProxyTest {
             client.newCall(Request.Builder().url(proxyPlaylistUrl).build()).execute().use {
                 assertEquals(404, it.code)
             }
+        } finally {
+            proxy.shutdown()
+            running.set(false)
+            runCatching { upstreamServer.close() }
+            serverThread.join(1000L)
+        }
+    }
+
+    @Test
+    fun proxy_preloadSafe_lazySecureKey_andSurvivesAuthTokenRotation() {
+        val secureKeySeq = AtomicInteger(0)
+        val heartbeats = CopyOnWriteArrayList<Pair<String, String>>() // cookieHeader -> body
+
+        val upstreamServer = ServerSocket(0, 32, InetAddress.getByName("127.0.0.1"))
+        val upstreamPort = upstreamServer.localPort
+        val running = AtomicBoolean(true)
+
+        val serverThread = Thread {
+            while (running.get() && !upstreamServer.isClosed) {
+                val client = try {
+                    upstreamServer.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                Thread {
+                    client.use { sock ->
+                        val reader = BufferedReader(InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8))
+                        val reqLine = reader.readLine() ?: return@use
+                        val parts = reqLine.split(' ')
+                        val path = parts[1]
+                        val headers = linkedMapOf<String, String>()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            val idx = line.indexOf(':')
+                            if (idx > 0) {
+                                headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                            }
+                        }
+                        val contentLen = headers["content-length"]?.toIntOrNull() ?: 0
+                        val body = if (contentLen > 0) {
+                            val chars = CharArray(contentLen)
+                            var read = 0
+                            while (read < contentLen) {
+                                val n = reader.read(chars, read, contentLen - read)
+                                if (n <= 0) break
+                                read += n
+                            }
+                            String(chars, 0, read)
+                        } else {
+                            ""
+                        }
+
+                        val out = sock.getOutputStream()
+                        when {
+                            path == "/allocate/secure_key" -> {
+                                val n = secureKeySeq.incrementAndGet()
+                                val enc = YmvidParser.xxteaEncrypt("sess-key-$n")
+                                val json = """{"msg":"success","code":0,"data":"$enc"}""".toByteArray(StandardCharsets.UTF_8)
+                                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                                out.write(json)
+                            }
+                            path.startsWith("/allocate/playlist/ep1") -> {
+                                val m3u8 = "#EXTM3U\n#EXTINF:0.1,\nhttp://127.0.0.1:$upstreamPort/cdn/ep1-0.ts\n#EXTINF:0.1,\nhttp://127.0.0.1:$upstreamPort/cdn/ep1-1.ts\n".toByteArray(StandardCharsets.UTF_8)
+                                // Rotate X-AUTH-TOKEN on playlist fetch
+                                out.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nSet-Cookie: X-AUTH-TOKEN=tok-rotated; Path=/\r\nContent-Length: ${m3u8.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                                out.write(m3u8)
+                            }
+                            path.startsWith("/allocate/playlist/ep2") -> {
+                                val m3u8 = "#EXTM3U\n#EXTINF:0.1,\nhttp://127.0.0.1:$upstreamPort/cdn/ep2-0.ts\n".toByteArray(StandardCharsets.UTF_8)
+                                out.write("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: ${m3u8.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                                out.write(m3u8)
+                            }
+                            path.startsWith("/cdn/") -> {
+                                val ts = "OK-$path".toByteArray(StandardCharsets.UTF_8)
+                                out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nContent-Length: ${ts.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                                out.write(ts)
+                            }
+                            path == "/video/check_play_status" -> {
+                                heartbeats.add((headers["cookie"] ?: "") to body)
+                                val json = """{"msg":"success","code":0,"data":1}""".toByteArray(StandardCharsets.UTF_8)
+                                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${json.size}\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                                out.write(json)
+                            }
+                            else -> {
+                                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(StandardCharsets.US_ASCII))
+                            }
+                        }
+                        out.flush()
+                    }
+                }.start()
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        val client = OkHttpClient()
+        val mainUrl = "http://localhost:$upstreamPort"
+        val currentToken = AtomicReference("tok-initial")
+        val proxy = YmvidHlsProxy(
+            httpClientProvider = { client },
+            heartbeatIntervalMs = 70L,
+            minHeartbeatSpacingMs = 15L,
+            idlePauseThresholdMs = 300L,
+        )
+
+        fun resolveAuth(): YmvidHlsProxy.SessionAuth {
+            val tok = currentToken.get()
+            return YmvidHlsProxy.SessionAuth(
+                userAgent = "TestUA/1.0",
+                cookieHeader = "browser-code-v1=bc123; X-AUTH-TOKEN=$tok",
+                browserCode = "bc123",
+                isLoggedIn = true,
+                authToken = tok,
+            )
+        }
+
+        try {
+            // 1. Prepare Ep 1 (lazy secure_key -> 0 secure_key calls yet)
+            val ep1Url = proxy.prepareSession(
+                YmvidHlsProxy.PlaybackConfig(
+                    mainUrl = mainUrl,
+                    playUrl = "$mainUrl/play/7066/101",
+                    videoId = "7066",
+                    seriesId = "101",
+                    encryptedPlayUrl = YmvidParser.xxteaEncrypt("/allocate/playlist/ep1?t=old"),
+                    initialAuth = resolveAuth(),
+                    resolveCurrentAuth = { resolveAuth() },
+                    isRateLimited = { false },
+                    onCookiesUpdated = { map -> map["X-AUTH-TOKEN"]?.let { currentToken.set(it) } },
+                    onRateLimited = {},
+                )
+            )
+            assertEquals(0, secureKeySeq.get())
+
+            // Start playing Ep 1 -> lazy secure_key #1 fetched + X-AUTH-TOKEN rotated to tok-rotated
+            val ep1M3u8 = client.newCall(Request.Builder().url(ep1Url).build()).execute().use {
+                assertEquals(200, it.code)
+                it.body.string()
+            }
+            assertEquals(1, secureKeySeq.get())
+            assertEquals("tok-rotated", currentToken.get())
+
+            val ep1Segs = ep1M3u8.lineSequence().filter { it.startsWith("http://127.0.0.1:") }.toList()
+            client.newCall(Request.Builder().url(ep1Segs[0]).build()).execute().use {
+                assertEquals(200, it.code)
+            }
+
+            // 2. CloudStream preloads Ep 2 while Ep 1 is still playing!
+            val ep2Url = proxy.prepareSession(
+                YmvidHlsProxy.PlaybackConfig(
+                    mainUrl = mainUrl,
+                    playUrl = "$mainUrl/play/7066/102",
+                    videoId = "7066",
+                    seriesId = "102",
+                    encryptedPlayUrl = YmvidParser.xxteaEncrypt("/allocate/playlist/ep2?t=old"),
+                    initialAuth = resolveAuth(),
+                    resolveCurrentAuth = { resolveAuth() },
+                    isRateLimited = { false },
+                    onCookiesUpdated = { map -> map["X-AUTH-TOKEN"]?.let { currentToken.set(it) } },
+                    onRateLimited = {},
+                )
+            )
+            // Preloading Ep 2 MUST NOT fetch secure_key #2 yet and MUST NOT break Ep 1!
+            assertEquals(1, secureKeySeq.get())
+
+            // Ep 1's remaining segment STILL returns 200 OK and Ep 1's heartbeat keeps running with rotated token!
+            client.newCall(Request.Builder().url(ep1Segs[1]).build()).execute().use {
+                assertEquals(200, it.code)
+                assertEquals("OK-/cdn/ep1-1.ts", it.body.string())
+            }
+            Thread.sleep(160L)
+            val ep1Heartbeats = heartbeats.filter { it.second.contains("\"id\":\"101\"") && it.second.contains("\"sessionId\":\"sess-key-1\"") }
+            assertTrue("Ep 1 heartbeat must continue after X-AUTH-TOKEN rotation & Ep 2 preload", ep1Heartbeats.size >= 2)
+            assertTrue("Ep 1 heartbeat must use rotated X-AUTH-TOKEN", ep1Heartbeats.all { it.first.contains("X-AUTH-TOKEN=tok-rotated") })
+
+            // 3. Now ExoPlayer actually switches to Ep 2 -> lazy secure_key #2 fetched, Ep 1 cancelled, Ep 2 heartbeat runs!
+            val ep2M3u8 = client.newCall(Request.Builder().url(ep2Url).build()).execute().use {
+                assertEquals(200, it.code)
+                it.body.string()
+            }
+            assertEquals(2, secureKeySeq.get())
+
+            // Ep 1 is now invalidated
+            client.newCall(Request.Builder().url(ep1Segs[1]).build()).execute().use {
+                assertEquals(404, it.code)
+            }
+
+            val ep2Segs = ep2M3u8.lineSequence().filter { it.startsWith("http://127.0.0.1:") }.toList()
+            client.newCall(Request.Builder().url(ep2Segs[0]).build()).execute().use {
+                assertEquals(200, it.code)
+                assertEquals("OK-/cdn/ep2-0.ts", it.body.string())
+            }
+            Thread.sleep(160L)
+            val ep2Heartbeats = heartbeats.filter { it.second.contains("\"id\":\"102\"") && it.second.contains("\"sessionId\":\"sess-key-2\"") }
+            assertTrue("Ep 2 must run fresh heartbeat with Ep 2 seriesId and lazy sessionId", ep2Heartbeats.size >= 2)
+
+            // 4. User manually clicks Previous Episode (CloudStream reuses cached ep1Url):
+            //    Ep 1 seamlessly reactivates with a brand-new secure_key #3, cancelling Ep 2's heartbeat!
+            val ep1M3u8Again = client.newCall(Request.Builder().url(ep1Url).build()).execute().use {
+                assertEquals(200, it.code)
+                it.body.string()
+            }
+            assertEquals(3, secureKeySeq.get())
+
+            // Ep 2's segment is now rejected
+            client.newCall(Request.Builder().url(ep2Segs[0]).build()).execute().use {
+                assertEquals(404, it.code)
+            }
+
+            val ep1SegsAgain = ep1M3u8Again.lineSequence().filter { it.startsWith("http://127.0.0.1:") }.toList()
+            client.newCall(Request.Builder().url(ep1SegsAgain[0]).build()).execute().use {
+                assertEquals(200, it.code)
+                assertEquals("OK-/cdn/ep1-0.ts", it.body.string())
+            }
+            Thread.sleep(160L)
+            val ep1ReplayedHeartbeats = heartbeats.filter { it.second.contains("\"id\":\"101\"") && it.second.contains("\"sessionId\":\"sess-key-3\"") }
+            assertTrue("Replaying Ep 1 via Previous Episode must run fresh heartbeat with sess-key-3", ep1ReplayedHeartbeats.size >= 2)
         } finally {
             proxy.shutdown()
             running.set(false)

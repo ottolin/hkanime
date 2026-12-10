@@ -474,26 +474,6 @@ class YmvidProvider : MainAPI() {
         val activeSession = buildSessionConfig()
         val apiHeaders = buildApiHeaders(activeSession, referer = playUrl)
 
-        val secureKeyResp = runCatching {
-            app.get(
-                "$mainUrl/allocate/secure_key",
-                headers = apiHeaders,
-                cacheTime = 0,
-            )
-        }.getOrNull() ?: return false
-        persistUpdatedCookies(secureKeyResp)
-        if (YmvidParser.isMaintenanceOrRateLimited(secureKeyResp.code, secureKeyResp.text)) {
-            onRateLimited()
-            return false
-        }
-        val secureKey = YmvidParser.parseSecureKeyResponse(secureKeyResp.text) ?: return false
-
-        val streamUrl = YmvidParser.buildStreamUrl(
-            encryptedPlayUrl = episode.encryptedPlayUrl,
-            secureKey = secureKey,
-            videoId = videoId,
-        ) ?: return false
-
         // Load external subtitles if available
         runCatching {
             val subResp = app.get(
@@ -515,32 +495,75 @@ class YmvidProvider : MainAPI() {
         val playbackSession = buildSessionConfig()
 
         // For local playback, route HLS through the loopback proxy so:
-        // 1. /video/check_play_status runs at 5s intervals ONLY while ExoPlayer is actively
+        // 1. Preloading the next episode does NOT cancel the currently playing episode.
+        // 2. /allocate/secure_key is fetched lazily when ExoPlayer actually opens this episode's
+        //    manifest (never stale from preloading), and 403 refreshes the play URL automatically.
+        // 3. /video/check_play_status runs at 5s intervals ONLY while ExoPlayer is actively
         //    fetching .ts segments (automatically pauses on pause/stop/cancel/end with no
         //    hardcoded duration cap, and resumes immediately on unpause).
-        // 2. ymvid cookies are sent ONLY to www.ymvid.com/allocate/playlist/... and never
-        //    leaked cross-origin to v.acvid.top.
-        val proxyUrl = if (!isCasting) {
-            runCatching {
-                YmvidHlsProxy.shared.startSession(
+        // 4. ymvid cookies are sent ONLY to www.ymvid.com and never leaked to v.acvid.top.
+        if (!isCasting) {
+            val proxyUrl = runCatching {
+                YmvidHlsProxy.shared.prepareSession(
                     YmvidHlsProxy.PlaybackConfig(
                         mainUrl = mainUrl,
-                        playlistUrl = streamUrl,
                         playUrl = playUrl,
                         videoId = videoId,
                         seriesId = episode.seriesId,
-                        sessionId = secureKey,
+                        encryptedPlayUrl = episode.encryptedPlayUrl,
                         initialAuth = playbackSession.toProxyAuth(),
                         resolveCurrentAuth = { buildSessionConfig().toProxyAuth() },
+                        refreshEncryptedPlayUrl = {
+                            fetchFreshEncryptedPlayUrl(playUrl, episode.seriesId)
+                        },
                         isRateLimited = { System.currentTimeMillis() < rateLimitedUntilMs },
                         onCookiesUpdated = { cookies -> persistUpdatedCookieMap(cookies) },
                         onRateLimited = { onRateLimited() },
                     )
                 )
             }.getOrNull()
-        } else {
-            null
+
+            if (!proxyUrl.isNullOrBlank()) {
+                return try {
+                    callback(
+                        newExtractorLink(
+                            source = this.name,
+                            name = "$name HLS",
+                            url = proxyUrl,
+                            type = ExtractorLinkType.M3U8,
+                        ) {
+                            this.quality = Qualities.Unknown.value
+                        }
+                    )
+                    true
+                } catch (e: Exception) {
+                    logError(e)
+                    false
+                }
+            }
         }
+
+        // Casting fallback (or if loopback proxy failed to bind): resolve secure_key directly.
+        val secureKeyResp = runCatching {
+            app.get(
+                "$mainUrl/allocate/secure_key",
+                headers = apiHeaders,
+                cacheTime = 0,
+            )
+        }.getOrNull() ?: return false
+        persistUpdatedCookies(secureKeyResp)
+        if (YmvidParser.isMaintenanceOrRateLimited(secureKeyResp.code, secureKeyResp.text)) {
+            onRateLimited()
+            return false
+        }
+        val secureKey = YmvidParser.parseSecureKeyResponse(secureKeyResp.text) ?: return false
+
+        val streamUrl = YmvidParser.buildStreamUrl(
+            encryptedPlayUrl = episode.encryptedPlayUrl,
+            secureKey = secureKey,
+            videoId = videoId,
+            baseUrl = mainUrl,
+        ) ?: return false
 
         // Do NOT pre-fetch streamUrl here: ymvid's /allocate/playlist token is single-use.
         return try {
@@ -548,16 +571,14 @@ class YmvidProvider : MainAPI() {
                 newExtractorLink(
                     source = this.name,
                     name = "$name HLS",
-                    url = proxyUrl ?: streamUrl,
+                    url = streamUrl,
                     type = ExtractorLinkType.M3U8,
                 ) {
-                    if (proxyUrl == null) {
-                        this.referer = playUrl
-                        this.headers = mapOf(
-                            "Cookie" to playbackSession.cookieHeader,
-                            "User-Agent" to playbackSession.userAgent,
-                        )
-                    }
+                    this.referer = playUrl
+                    this.headers = mapOf(
+                        "Cookie" to playbackSession.cookieHeader,
+                        "User-Agent" to playbackSession.userAgent,
+                    )
                     this.quality = Qualities.Unknown.value
                 }
             )
@@ -566,5 +587,40 @@ class YmvidProvider : MainAPI() {
             logError(e)
             false
         }
+    }
+
+    private fun fetchFreshEncryptedPlayUrl(playUrl: String, targetSeriesId: String): String? {
+        if (System.currentTimeMillis() < rateLimitedUntilMs) return null
+        val session = buildSessionConfig()
+        val reqBuilder = okhttp3.Request.Builder().url(playUrl).get()
+        for ((k, v) in buildPageHeaders(session, referer = "$mainUrl/")) {
+            reqBuilder.header(k, v)
+        }
+        return runCatching {
+            app.baseClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val setCookies = YmvidParser.parseSetCookieHeaders(resp.headers("Set-Cookie"))
+                if (setCookies.isNotEmpty()) {
+                    persistUpdatedCookieMap(setCookies)
+                }
+                val html = resp.body.string()
+                if (YmvidParser.isMaintenanceOrRateLimited(resp.code, html)) {
+                    onRateLimited()
+                    return null
+                }
+                if (!resp.isSuccessful || html.isBlank()) return null
+                val parsed = YmvidParser.parsePlayPage(html, playUrl)
+                if (parsed.videoId.isNotEmpty() && parsed.episodes.isNotEmpty()) {
+                    putCached(
+                        playPageCache,
+                        "${parsed.videoId}|${session.cookieHeader.hashCode()}",
+                        parsed,
+                        PLAY_PAGE_CACHE_TTL_MS,
+                    )
+                }
+                parsed.episodes.firstOrNull {
+                    it.seriesId == targetSeriesId && it.encryptedPlayUrl.isNotBlank()
+                }?.encryptedPlayUrl
+            }
+        }.getOrNull()
     }
 }

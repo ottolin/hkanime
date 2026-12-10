@@ -577,12 +577,13 @@ internal object YmvidParser {
         encryptedPlayUrl: String,
         secureKey: String,
         videoId: String,
+        baseUrl: String = MAIN_URL,
     ): String? {
         val decrypted = xxteaDecrypt(encryptedPlayUrl)?.trim().orEmpty()
         if (decrypted.isEmpty() || secureKey.isBlank() || videoId.isBlank()) return null
         val basePath = decrypted.substringBefore("?t=").trim()
         if (basePath.isEmpty()) return null
-        val resolvedBase = resolveUrl(basePath)
+        val resolvedBase = resolveRelativeUrl(basePath, baseUrl)
         return "$resolvedBase?t=${encodeUrlParam(secureKey)}&vId=$videoId"
     }
 
