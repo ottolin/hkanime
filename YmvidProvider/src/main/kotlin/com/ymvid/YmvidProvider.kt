@@ -34,6 +34,7 @@ import com.ymvid.settings.SettingsWebView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import okhttp3.Interceptor
 
 class YmvidProvider : MainAPI() {
     override var mainUrl = YmvidParser.MAIN_URL
@@ -62,7 +63,7 @@ class YmvidProvider : MainAPI() {
         val isLoggedIn: Boolean,
         val authToken: String?,
     ) {
-        fun toProxyAuth(): YmvidHlsProxy.SessionAuth = YmvidHlsProxy.SessionAuth(
+        fun toPlaybackAuth(): YmvidPlaybackController.SessionAuth = YmvidPlaybackController.SessionAuth(
             userAgent = userAgent,
             cookieHeader = cookieHeader,
             browserCode = browserCode,
@@ -81,7 +82,7 @@ class YmvidProvider : MainAPI() {
             "Mozilla/5.0 (Linux; Android 13; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
         // Matches official web client (detail-play.js: setInterval(..., 5 * 1000))
-        const val HEARTBEAT_INTERVAL_MS = YmvidHlsProxy.HEARTBEAT_INTERVAL_MS
+        const val HEARTBEAT_INTERVAL_MS = YmvidPlaybackController.HEARTBEAT_INTERVAL_MS
 
         const val MIN_PAGE_REQUEST_INTERVAL_MS = 350L
         const val LISTING_CACHE_TTL_MS = 2L * 60L * 1000L // 2 min
@@ -103,7 +104,7 @@ class YmvidProvider : MainAPI() {
         private val playPageCache = LinkedHashMap<String, CachedEntry<YmvidParser.PlayPageData>>(16, 0.75f, true)
 
         fun stopPlayStatusHeartbeat() {
-            YmvidHlsProxy.shared.stopActiveSession()
+            YmvidPlaybackController.shared.stopActiveSession()
         }
 
         fun onSessionChanged() {
@@ -347,8 +348,16 @@ class YmvidProvider : MainAPI() {
         return newSearchResponseList(items, hasNext = parsed.hasNext && items.isNotEmpty())
     }
 
+    override fun getVideoInterceptor(extractorLink: ExtractorLink): Interceptor? {
+        return YmvidPlaybackController.shared.createInterceptor(extractorLink.url)
+    }
+
     override suspend fun load(url: String): LoadResponse {
         val resolvedUrl = YmvidParser.resolveUrl(url)
+        // Exiting a player and opening a different anime's page should immediately stop any
+        // lingering heartbeat from the previous anime before loading the new one.
+        YmvidPlaybackController.shared.stopIfDifferentVideo(YmvidParser.extractVideoId(resolvedUrl))
+
         val session = buildSessionConfig()
         val html = ymvidGet(resolvedUrl, session = session).text
         val detail = YmvidParser.parsePlayPage(html, resolvedUrl)
@@ -494,52 +503,49 @@ class YmvidProvider : MainAPI() {
 
         val playbackSession = buildSessionConfig()
 
-        // For local playback, route HLS through the loopback proxy so:
-        // 1. Preloading the next episode does NOT cancel the currently playing episode.
-        // 2. /allocate/secure_key is fetched lazily when ExoPlayer actually opens this episode's
+        // For local playback, use CloudStream's native OkHttpDataSource + getVideoInterceptor so:
+        // 1. No loopback ServerSocket or Cronet connection-pool issues when switching streams.
+        // 2. Preloading the next episode at 80% does NOT cancel the currently playing episode.
+        // 3. /allocate/secure_key is fetched lazily when ExoPlayer actually opens this episode's
         //    manifest (never stale from preloading), and 403 refreshes the play URL automatically.
-        // 3. /video/check_play_status runs at 5s intervals ONLY while ExoPlayer is actively
+        // 4. /video/check_play_status runs at 5s intervals ONLY while ExoPlayer is actively
         //    fetching .ts segments (automatically pauses on pause/stop/cancel/end with no
         //    hardcoded duration cap, and resumes immediately on unpause).
-        // 4. ymvid cookies are sent ONLY to www.ymvid.com and never leaked to v.acvid.top.
+        // 5. ymvid cookies are sent ONLY to www.ymvid.com and never leaked to v.acvid.top.
         if (!isCasting) {
-            val proxyUrl = runCatching {
-                YmvidHlsProxy.shared.prepareSession(
-                    YmvidHlsProxy.PlaybackConfig(
-                        mainUrl = mainUrl,
-                        playUrl = playUrl,
-                        videoId = videoId,
-                        seriesId = episode.seriesId,
-                        encryptedPlayUrl = episode.encryptedPlayUrl,
-                        initialAuth = playbackSession.toProxyAuth(),
-                        resolveCurrentAuth = { buildSessionConfig().toProxyAuth() },
-                        refreshEncryptedPlayUrl = {
-                            fetchFreshEncryptedPlayUrl(playUrl, episode.seriesId)
-                        },
-                        isRateLimited = { System.currentTimeMillis() < rateLimitedUntilMs },
-                        onCookiesUpdated = { cookies -> persistUpdatedCookieMap(cookies) },
-                        onRateLimited = { onRateLimited() },
-                    )
+            val lazyManifestUrl = YmvidPlaybackController.shared.prepareSession(
+                YmvidPlaybackController.PlaybackConfig(
+                    mainUrl = mainUrl,
+                    playUrl = playUrl,
+                    videoId = videoId,
+                    seriesId = episode.seriesId,
+                    encryptedPlayUrl = episode.encryptedPlayUrl,
+                    initialAuth = playbackSession.toPlaybackAuth(),
+                    resolveCurrentAuth = { buildSessionConfig().toPlaybackAuth() },
+                    refreshEncryptedPlayUrl = {
+                        fetchFreshEncryptedPlayUrl(playUrl, episode.seriesId)
+                    },
+                    isRateLimited = { System.currentTimeMillis() < rateLimitedUntilMs },
+                    onCookiesUpdated = { cookies -> persistUpdatedCookieMap(cookies) },
+                    onRateLimited = { onRateLimited() },
                 )
-            }.getOrNull()
+            )
 
-            if (!proxyUrl.isNullOrBlank()) {
-                return try {
-                    callback(
-                        newExtractorLink(
-                            source = this.name,
-                            name = "$name HLS",
-                            url = proxyUrl,
-                            type = ExtractorLinkType.M3U8,
-                        ) {
-                            this.quality = Qualities.Unknown.value
-                        }
-                    )
-                    true
-                } catch (e: Exception) {
-                    logError(e)
-                    false
-                }
+            return try {
+                callback(
+                    newExtractorLink(
+                        source = this.name,
+                        name = "$name HLS",
+                        url = lazyManifestUrl,
+                        type = ExtractorLinkType.M3U8,
+                    ) {
+                        this.quality = Qualities.Unknown.value
+                    }
+                )
+                true
+            } catch (e: Exception) {
+                logError(e)
+                false
             }
         }
 
@@ -592,7 +598,10 @@ class YmvidProvider : MainAPI() {
     private fun fetchFreshEncryptedPlayUrl(playUrl: String, targetSeriesId: String): String? {
         if (System.currentTimeMillis() < rateLimitedUntilMs) return null
         val session = buildSessionConfig()
-        val reqBuilder = okhttp3.Request.Builder().url(playUrl).get()
+        val reqBuilder = okhttp3.Request.Builder()
+            .url(playUrl)
+            .cacheControl(okhttp3.CacheControl.FORCE_NETWORK)
+            .get()
         for ((k, v) in buildPageHeaders(session, referer = "$mainUrl/")) {
             reqBuilder.header(k, v)
         }
