@@ -66,3 +66,20 @@ Compiled outputs:
 - `GimyProvider/build/GimyProvider.cs3`
 - `YmvidProvider/build/YmvidProvider.cs3`
 - `build/plugins.json`
+
+### Runtime & ABI Compatibility Notes (Important!)
+
+CloudStream `.cs3` plugins compile against `cloudstream3:pre-release` / `library:-SNAPSHOT`, which can pull newer transitive dependencies (such as `kotlinx-coroutines-core:1.11.0`) than what **stable CloudStream Android / Android TV APKs** bundle at runtime (e.g. older `kotlinx-coroutines-core` 1.8/1.9 and Jackson 2.13.1). Targeting incompatible SDK/library bytecode will compile cleanly locally but crash at runtime with `java.lang.NoSuchMethodError` (causing CloudStream to enter Safe Mode and disable plugins):
+
+- **Avoid `kotlinx-coroutines` 1.11+ ABI traps:**
+  - `job.cancel()` (no-arg default) compiles against coroutines 1.11+ as a static interface call `Job.cancel$default`, which does **not** exist in older CloudStream APKs (`NoSuchMethodError`). Always pass an explicit argument (`job.cancel(null)`) or use standard JDK concurrency (`ScheduledExecutorService`, `ScheduledFuture`, `ReentrantLock`) in non-suspending code such as OkHttp interceptors.
+  - `runBlocking { ... }` compiles against coroutines 1.11+ to `BuildersKt.runBlockingK$default`, which does **not** exist in coroutines 1.8/1.9. Avoid `runBlocking` in plugin code.
+- **Keep bundled dependency targets conservative:**
+  - Keep `jvmTarget` at `JVM_1_8` unless a module strictly needs `JVM_11` to compile against `cloudstream3:pre-release` Android API stubs (like `YmvidProvider`), and keep `jackson-module-kotlin` pinned at `2.13.1` for Android TV compatibility.
+- **Verify compiled bytecode before releasing:**
+  ```bash
+  # Ensure no static interface $default bridges or runBlockingK calls were emitted
+  javap -c -p <Provider>/build/tmp/kotlin-classes/debug/**/*.class \
+    | grep -E "invokestatic.*InterfaceMethod|runBlockingK"
+  ```
+  (Expected output: empty.)

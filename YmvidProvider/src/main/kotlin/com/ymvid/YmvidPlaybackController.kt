@@ -2,16 +2,6 @@ package com.ymvid
 
 import com.lagradost.cloudstream3.app
 import com.lagradost.cloudstream3.mvvm.logError
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.Interceptor
@@ -27,7 +17,13 @@ import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * OkHttp [Interceptor]-based playback controller for ymvid.com.
@@ -98,7 +94,7 @@ internal class YmvidPlaybackController(
         val config: PlaybackConfig,
     ) {
         val playlistLock = Any()
-        val heartbeatSendMutex = Mutex()
+        val heartbeatSendLock = ReentrantLock()
         val heartbeatStateLock = Any()
         val inFlightHeartbeatCall = AtomicReference<Call?>(null)
 
@@ -139,11 +135,13 @@ internal class YmvidPlaybackController(
         var consecutiveGuestResponses: Int = 0
 
         @Volatile
-        var heartbeatJob: Job? = null
+        var heartbeatFuture: ScheduledFuture<*>? = null
     }
 
     private val sessionLock = Any()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val heartbeatExecutor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "ymvid-heartbeat").apply { isDaemon = true }
+    }
 
     private val sessions = LinkedHashMap<String, PlaybackSession>(16, 0.75f, true)
 
@@ -245,8 +243,8 @@ internal class YmvidPlaybackController(
     private fun deactivateSession(session: PlaybackSession) {
         session.active = false
         synchronized(session.heartbeatStateLock) {
-            session.heartbeatJob?.cancel()
-            session.heartbeatJob = null
+            session.heartbeatFuture?.cancel(true)
+            session.heartbeatFuture = null
         }
         session.inFlightHeartbeatCall.getAndSet(null)?.cancel()
         synchronized(session.playlistLock) {
@@ -264,8 +262,8 @@ internal class YmvidPlaybackController(
         session.terminated = true
         session.active = false
         synchronized(session.heartbeatStateLock) {
-            session.heartbeatJob?.cancel()
-            session.heartbeatJob = null
+            session.heartbeatFuture?.cancel(true)
+            session.heartbeatFuture = null
         }
         session.inFlightHeartbeatCall.getAndSet(null)?.cancel()
     }
@@ -302,11 +300,11 @@ internal class YmvidPlaybackController(
 
         val segDurationMs = session.segmentDurationsByUrl[urlStr] ?: 0L
         if (!session.resolvedSessionId.isNullOrBlank()) {
-            runCatching {
-                runBlocking {
-                    onSegmentActivity(session, segDurationMs)
-                }
-            }.onFailure { logError(it) }
+            try {
+                onSegmentActivity(session, segDurationMs)
+            } catch (e: Exception) {
+                logError(e)
+            }
         }
 
         val auth = session.config.resolveCurrentAuth() ?: session.config.initialAuth
@@ -542,10 +540,15 @@ internal class YmvidPlaybackController(
         }
     }
 
-    private suspend fun onSegmentActivity(session: PlaybackSession, segmentDurationMs: Long) {
+    private fun isHeartbeatLoopRunning(session: PlaybackSession): Boolean {
+        val future = session.heartbeatFuture ?: return false
+        return !future.isCancelled && !future.isDone
+    }
+
+    private fun onSegmentActivity(session: PlaybackSession, segmentDurationMs: Long) {
         val now = System.currentTimeMillis()
         val thresholdMs = effectiveIdleThresholdMs(session)
-        val loopRunning = session.heartbeatJob?.isActive == true
+        val loopRunning = isHeartbeatLoopRunning(session)
         val needsStartOrResume = !session.active || !loopRunning || (now - session.lastSegmentActivityAtMs) > thresholdMs
 
         session.lastSegmentActivityAtMs = now
@@ -581,16 +584,20 @@ internal class YmvidPlaybackController(
     private fun ensureHeartbeatLoop(session: PlaybackSession) {
         synchronized(session.heartbeatStateLock) {
             if (session.terminated || activeSession !== session) return
-            if (session.heartbeatJob?.isActive == true) return
-            session.heartbeatJob = scope.launch {
-                while (isActive && !session.terminated && activeSession === session) {
-                    delay(heartbeatIntervalMs)
-                    if (session.terminated || activeSession !== session) break
+            if (isHeartbeatLoopRunning(session)) return
+            val futureRef = AtomicReference<ScheduledFuture<*>?>(null)
+            val future = heartbeatExecutor.scheduleWithFixedDelay(
+                {
+                    if (session.terminated || activeSession !== session) {
+                        stopHeartbeatFuture(session, futureRef)
+                        return@scheduleWithFixedDelay
+                    }
 
                     val idleMs = System.currentTimeMillis() - session.lastSegmentActivityAtMs
                     if (idleMs > effectiveIdleThresholdMs(session)) {
                         session.active = false
-                        break
+                        stopHeartbeatFuture(session, futureRef)
+                        return@scheduleWithFixedDelay
                     }
 
                     when (sendOneHeartbeat(session)) {
@@ -598,26 +605,45 @@ internal class YmvidPlaybackController(
                         HeartbeatOutcome.PAUSE_TRANSIENT -> {
                             session.consecutiveFailures = 0
                             session.active = false
-                            break
+                            stopHeartbeatFuture(session, futureRef)
                         }
                         HeartbeatOutcome.DEACTIVATED -> {
                             session.active = false
-                            break
+                            stopHeartbeatFuture(session, futureRef)
                         }
                         HeartbeatOutcome.STOP_FATAL -> {
                             session.terminated = true
                             session.active = false
-                            break
+                            stopHeartbeatFuture(session, futureRef)
                         }
                     }
-                }
-            }
+                },
+                heartbeatIntervalMs,
+                heartbeatIntervalMs,
+                TimeUnit.MILLISECONDS,
+            )
+            futureRef.set(future)
+            session.heartbeatFuture = future
         }
     }
 
-    private suspend fun sendOneHeartbeat(session: PlaybackSession): HeartbeatOutcome {
+    private fun stopHeartbeatFuture(
+        session: PlaybackSession,
+        futureRef: AtomicReference<ScheduledFuture<*>?>,
+    ) {
+        val self = synchronized(session.heartbeatStateLock) {
+            val f = futureRef.get()
+            if (f != null && session.heartbeatFuture === f) {
+                session.heartbeatFuture = null
+            }
+            f
+        }
+        self?.cancel(false)
+    }
+
+    private fun sendOneHeartbeat(session: PlaybackSession): HeartbeatOutcome {
         var notifyRateLimited = false
-        val outcome = session.heartbeatSendMutex.withLock {
+        val outcome = session.heartbeatSendLock.withLock {
             if (session.terminated) return@withLock HeartbeatOutcome.STOP_FATAL
             if (activeSession !== session) return@withLock HeartbeatOutcome.DEACTIVATED
             if (session.config.isRateLimited()) return@withLock HeartbeatOutcome.STOP_FATAL
@@ -680,7 +706,18 @@ internal class YmvidPlaybackController(
                 if (setCookies.isNotEmpty()) {
                     session.config.onCookiesUpdated(setCookies)
                 }
-                val bodyText = resp.body.string()
+                val bodyText = try {
+                    resp.body.string()
+                } catch (_: Exception) {
+                    if (session.terminated) return@withLock HeartbeatOutcome.STOP_FATAL
+                    if (activeSession !== session) return@withLock HeartbeatOutcome.DEACTIVATED
+                    session.consecutiveFailures++
+                    return@withLock if (session.consecutiveFailures < maxConsecutiveFailures) {
+                        HeartbeatOutcome.CONTINUE
+                    } else {
+                        HeartbeatOutcome.PAUSE_TRANSIENT
+                    }
+                }
                 if (resp.code == 401 || resp.code == 403 ||
                     YmvidParser.isMaintenanceOrRateLimited(resp.code, bodyText)
                 ) {
