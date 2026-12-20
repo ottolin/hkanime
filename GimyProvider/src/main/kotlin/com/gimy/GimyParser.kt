@@ -188,14 +188,18 @@ internal object GimyParser {
             else -> grids
         }
 
+        val cards = if (targetGrids.isNotEmpty()) {
+            targetGrids.flatMap { it.select(".poster") }
+        } else {
+            doc.select("main .poster").ifEmpty { doc.select(".poster") }
+        }
+
         val items = mutableListOf<ListingItem>()
         val seenUrls = HashSet<String>()
-        for (grid in targetGrids) {
-            for (card in grid.select("a.poster[href]")) {
-                val item = parsePosterCard(card) ?: continue
-                if (seenUrls.add(item.url)) {
-                    items.add(item)
-                }
+        for (card in cards) {
+            val item = parsePosterCard(card) ?: continue
+            if (seenUrls.add(item.url)) {
+                items.add(item)
             }
         }
 
@@ -206,7 +210,11 @@ internal object GimyParser {
     }
 
     private fun parsePosterCard(card: Element): ListingItem? {
-        val url = resolveUrl(card.attr("href"))
+        val rawHref = card.attr("href").takeIf { it.isNotBlank() }
+            ?: card.selectFirst("h3.poster__title a[href]")?.attr("href")?.takeIf { it.isNotBlank() }
+            ?: card.selectFirst("a[href*=/detail/]")?.attr("href")?.takeIf { it.isNotBlank() }
+            ?: card.selectFirst("a[href]")?.attr("href")
+        val url = resolveUrl(rawHref)
         if (url.isBlank() || !url.contains("/detail/")) return null
 
         val img = card.selectFirst("img")
@@ -254,19 +262,24 @@ internal object GimyParser {
         val directors = mutableListOf<String>()
 
         for (metaDiv in doc.select(".detail__meta > div")) {
-            val label = metaDiv.selectFirst("span.k")?.text()?.trim().orEmpty()
-            val fullText = metaDiv.text().removePrefix(label).trim()
+            val label = metaDiv.selectFirst("dt, span.k")?.text()?.trim().orEmpty()
+            val valueEl = metaDiv.selectFirst("dd") ?: metaDiv
+            val fullText = if (valueEl !== metaDiv) {
+                valueEl.text().trim()
+            } else {
+                metaDiv.text().removePrefix(label).trim()
+            }
             when {
                 label.startsWith("狀態") -> status = fullText
                 label.startsWith("類別") -> {
-                    category = metaDiv.selectFirst("a")?.text()?.trim().orEmpty()
+                    category = valueEl.selectFirst("a")?.text()?.trim().orEmpty()
                         .ifEmpty { fullText.substringBefore("·").trim() }
                     year = yearRegex.find(fullText)?.groupValues?.getOrNull(1)?.toIntOrNull()
                 }
                 label.startsWith("地區") -> area = fullText
                 label.startsWith("語言") -> language = fullText
                 label.startsWith("主演") -> {
-                    val links = metaDiv.select("a").map { it.text().trim() }.filter { it.isNotEmpty() }
+                    val links = valueEl.select("a").map { it.text().trim() }.filter { it.isNotEmpty() }
                     if (links.isNotEmpty()) {
                         actors.addAll(links)
                     } else if (fullText.isNotEmpty()) {
@@ -274,7 +287,7 @@ internal object GimyParser {
                     }
                 }
                 label.startsWith("導演") -> {
-                    val links = metaDiv.select("a").map { it.text().trim() }.filter { it.isNotEmpty() }
+                    val links = valueEl.select("a").map { it.text().trim() }.filter { it.isNotEmpty() }
                     if (links.isNotEmpty()) {
                         directors.addAll(links)
                     } else if (fullText.isNotEmpty()) {
@@ -293,10 +306,10 @@ internal object GimyParser {
 
         val recommendations = mutableListOf<ListingItem>()
         val seenRecUrls = HashSet<String>()
-        for (block in doc.select("div.block")) {
+        for (block in doc.select(".block")) {
             val blockTitle = block.selectFirst("h2.block__title")?.text()?.trim().orEmpty()
             if (blockTitle.contains("推薦") || blockTitle.contains("猜你喜歡")) {
-                for (card in block.select("a.poster[href]")) {
+                for (card in block.select(".poster")) {
                     val item = parsePosterCard(card) ?: continue
                     if (seenRecUrls.add(item.url)) {
                         recommendations.add(item)

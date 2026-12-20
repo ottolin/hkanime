@@ -303,4 +303,123 @@ class GimyParserTest {
             GimyParser.parseCookieHeader("cf_clearance=abc.def-123==; PHPSESSID=xyz987; invalid_entry"),
         )
     }
+
+    @Test
+    fun parseListingPage_parsesArticlePosterCardsAndSectionBlocks() {
+        val html = """
+            <main class="container page" id="main">
+              <section class="block">
+                <div class="block__head"><h2 class="block__title">熱播推薦</h2></div>
+                <div class="grid">
+                  <article class="poster">
+                    <div class="poster__thumb">
+                      <img src="https://imgs.1777cdn.com/upload/vod/20261004-1/044ddf6204376fa0f06833b8cc894686.webp" alt="青之蘆葦第二季">
+                      <span class="poster__status">更新至12集</span>
+                    </div>
+                    <h3 class="poster__title"><a href="/detail/915274.html">青之蘆葦第二季</a></h3>
+                    <p class="poster__meta">大鈴功起,橘龍丸</p>
+                  </article>
+                </div>
+              </section>
+              <section class="list">
+                <div class="grid">
+                  <article class="poster">
+                    <div class="poster__thumb">
+                      <img src="https://imgs.1777cdn.com/upload/vod/20261004-1/044ddf6204376fa0f06833b8cc894686.webp" alt="青之蘆葦第二季">
+                      <span class="poster__status">更新至12集</span>
+                    </div>
+                    <h3 class="poster__title"><a href="/detail/915274.html">青之蘆葦第二季</a></h3>
+                  </article>
+                  <article class="poster">
+                    <div class="poster__thumb">
+                      <img src="https://imgs.1777cdn.com/upload/vod/20261217-1/bd92becc797eb747eb7b2fec3c2d5f4b.webp" alt="港片測試">
+                      <span class="poster__status">HD國語</span>
+                    </div>
+                    <h3 class="poster__title"><a href="/detail/933001.html">港片測試</a></h3>
+                    <p class="poster__meta">主演B</p>
+                  </article>
+                </div>
+              </section>
+              <nav class="pager" aria-label="分頁">
+                <span aria-current="page">1</span>
+                <a href="/explore/4-%E6%97%A5%E6%9C%AC-------2---.html" rel="next">下一頁 ›</a>
+              </nav>
+            </main>
+        """.trimIndent()
+
+        val page1 = GimyParser.parseListingPage(html, page = 1)
+        assertEquals(2, page1.items.size)
+        assertTrue(page1.hasNext)
+        assertEquals("青之蘆葦第二季", page1.items[0].title)
+        assertEquals("https://gimyai.tw/detail/915274.html", page1.items[0].url)
+        assertEquals("更新至12集", page1.items[0].status)
+        assertEquals("港片測試", page1.items[1].title)
+        assertEquals("https://gimyai.tw/detail/933001.html", page1.items[1].url)
+    }
+
+    @Test
+    fun parseDetailPage_parsesDlMetaAndSectionRailRecommendations() {
+        val html = """
+            <main>
+              <nav class="crumb">
+                <a href="/">首頁</a>
+                <a href="/genre/4.html">動漫</a>
+              </nav>
+              <div class="detail__poster">
+                <span class="poster__thumb"><img src="https://imgs.1777cdn.com/a.webp" alt="青之蘆葦第二季"></span>
+              </div>
+              <div class="detail__info">
+                <h1 class="detail__title">青之蘆葦第二季</h1>
+                <dl class="detail__meta">
+                  <div><dt>狀態：</dt><dd>更新至第12集</dd></div>
+                  <div><dt>類別：</dt><dd><a href="/genre/4.html">動漫</a> · 2026</dd></div>
+                  <div class="full"><dt>主演：</dt><dd><a href="/find/a">大鈴功起</a>、<a href="/find/b">橘龍丸</a></dd></div>
+                  <div><dt>導演：</dt><dd><a href="/find/d">佐藤陽</a></dd></div>
+                  <div><dt>地區：</dt><dd>日本</dd></div>
+                  <div><dt>語言：</dt><dd>日語</dd></div>
+                </dl>
+              </div>
+              <section class="block">
+                <div class="desc" data-desc><p>足球動畫簡介。</p></div>
+              </section>
+              <section class="block" data-eps-auto>
+                <div class="eps-all">
+                  <h3 class="route-title">電光雲</h3>
+                  <div class="eps episodes-route is-open" data-route-sid="4">
+                    <a class="ep" href="/play/915274-4-1.html">第01集</a>
+                    <a class="ep" href="/play/915274-4-2.html">第02集</a>
+                  </div>
+                </div>
+              </section>
+              <section class="block">
+                <div class="block__head"><h2 class="block__title">相關推薦</h2></div>
+                <div class="rail" data-rail>
+                  <div class="rail__track">
+                    <article class="poster">
+                      <div class="poster__thumb"><img src="https://img.1777cdn.com/rec.jpg" alt="仙逆"></div>
+                      <h3 class="poster__title"><a href="/detail/123456.html">仙逆</a></h3>
+                    </article>
+                  </div>
+                </div>
+              </section>
+            </main>
+        """.trimIndent()
+
+        val detail = GimyParser.parseDetailPage(html, "/detail/915274.html")
+        assertEquals("青之蘆葦第二季", detail.title)
+        assertEquals("更新至第12集", detail.status)
+        assertEquals("動漫", detail.category)
+        assertEquals(2026, detail.year)
+        assertEquals("日本", detail.area)
+        assertEquals("日語", detail.language)
+        assertEquals(listOf("大鈴功起", "橘龍丸"), detail.actors)
+        assertEquals(listOf("佐藤陽"), detail.directors)
+        assertEquals("足球動畫簡介。", detail.plot)
+        assertEquals(1, detail.routes.size)
+        assertEquals("電光雲", detail.routes[0].name)
+        assertEquals(2, detail.routes[0].episodes.size)
+        assertEquals(1, detail.recommendations.size)
+        assertEquals("仙逆", detail.recommendations[0].title)
+        assertEquals("https://gimyai.tw/detail/123456.html", detail.recommendations[0].url)
+    }
 }
