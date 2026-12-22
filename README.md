@@ -1,4 +1,4 @@
-# HKanime, Gimy & Ymvid CloudStream Repository
+# HKanime, Gimy, Ymvid & Movieffm CloudStream Repository
 
 Custom [CloudStream 3](https://github.com/recloudstream/cloudstream) extension repository optimized for **CloudStream on Android TV**, containing:
 
@@ -21,6 +21,12 @@ Source: **[Gimy 劇迷](https://gimyai.tw)** — registers 3 separate CloudStrea
 - **Categories**: `最近更新` (`c1-s0-v0-l0-t0-y0/time_desc`), `連載中動畫` (`c1-s1-v1-l0-t0-y0/time_desc`), `已完結動畫` (`c1-s2-v1-l0-t0-y0/time_desc`), and `劇場版` (`c1-s2-v2-l0-t0-y0/time_desc`) with pagination and Cantonese catalog search.
 - **Direct HLS Playback & Session Keepalive**: Decrypts episode playlist URLs and session keys via XXTEA, sends periodic `/video/check_play_status` heartbeats during playback, and includes an Android TV Settings login WebView (plus manual cookie paste) for full-length authenticated playback.
 
+### 4. Movieffm (`MvffmProvider`)
+Source: **[Movieffm 電影線上看](https://www.mvffm.net/)** — cross-platform (no login or Cloudflare bypass required), registers 3 CloudStream providers with multi-mirror direct HLS (`.m3u8`) playback:
+- **Mvffm Movies** (`https://www.mvffm.net/movies/`): Region categories (`歐美電影`, `香港電影`, `日本電影`, `其他地區電影` combining 台灣/大陸/韓國/泰國/印度/海外) plus all movie genres (`動作片`, `科幻片`, `奇幻片`, `冒險片`, `驚悚片`, `懸疑片`, `犯罪片`, `恐怖片`, `戰爭片`, `喜劇片`, `愛情片`, `災難片`, `歷史片`, `傳記片`, `劇情片`, `動畫片`, `家庭片`, `音樂片`, `西部片`, `運動片`, `紀錄片`).
+- **Mvffm Series** (`https://www.mvffm.net/drama/` + `/tvshows/`): Combines `/drama/` and multi-season `/tvshows/` into one provider categorized by location (`港劇`, `台劇`, `陸劇`, `韓劇`, `日劇`, `歐美劇`, `英劇`, `泰劇`, `海外劇`).
+- **Mvffm Anime** (`https://www.mvffm.net/drama/?region=日本&tvtype=anime`): Japanese anime only (`最近更新`, `最新上架`, `本週人氣`, `總人氣`, `高分推薦`, `2026 日本動漫`, `2025 日本動漫`, `日本動畫電影`).
+
 ---
 
 ## Install on CloudStream (Android TV)
@@ -33,8 +39,8 @@ Source: **[Gimy 劇迷](https://gimyai.tw)** — registers 3 separate CloudStrea
      ```text
      https://raw.githubusercontent.com/ottolin/hkanime/main/repo.json
      ```
-   - Open **HKanime Repository** and install **HKanime**, **Gimy**, and/or **Ymvid**.
-   - On the Home screen, select **HKanime**, **Gimy Movies**, **Gimy Series**, **Gimy Anime**, or **Ymvid** as your active source (make sure Chinese / `zh` is enabled in your preferred provider languages if filtered).
+   - Open **HKanime Repository** and install **HKanime**, **Gimy**, **Ymvid**, and/or **Mvffm**.
+   - On the Home screen, select **HKanime**, **Gimy Movies**, **Gimy Series**, **Gimy Anime**, **Ymvid**, **Mvffm Movies**, **Mvffm Series**, or **Mvffm Anime** as your active source (make sure Chinese / `zh` is enabled in your preferred provider languages if filtered).
 
 ### Option 2: Direct Sideload via ADB (Android TV)
 
@@ -45,6 +51,7 @@ adb connect <ANDROID_TV_IP>:5555
 ./gradlew :HKanimeProvider:deployWithAdb
 ./gradlew :GimyProvider:deployWithAdb
 ./gradlew :YmvidProvider:deployWithAdb
+./gradlew :MvffmProvider:deployWithAdb
 ```
 
 ---
@@ -65,6 +72,7 @@ Compiled outputs:
 - `HKanimeProvider/build/HKanimeProvider.cs3`
 - `GimyProvider/build/GimyProvider.cs3`
 - `YmvidProvider/build/YmvidProvider.cs3`
+- `MvffmProvider/build/MvffmProvider.cs3`
 - `build/plugins.json`
 
 ### Runtime & ABI Compatibility Notes (Important!)
